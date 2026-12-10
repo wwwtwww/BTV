@@ -36,6 +36,7 @@ import dev.frost819.newbv.biliapi.entity.ApiType
 import dev.frost819.newbv.biliapi.entity.DashVideo
 import dev.frost819.newbv.biliapi.entity.PlayData
 import dev.frost819.newbv.biliapi.entity.video.HeartbeatVideoType
+import dev.frost819.newbv.biliapi.entity.video.VideoDetail
 import dev.frost819.newbv.biliapi.entity.video.VideoPage
 import dev.frost819.newbv.biliapi.repositories.AuthRepository
 import dev.frost819.newbv.biliapi.repositories.CoinRepository
@@ -390,61 +391,72 @@ class PlayerViewModel
             aid: Long,
             bvid: String = "",
         ) {
-            videoInfoRepository.loadVideoDetail(aid, getApiType(), bvid)
-            videoInfoRepository.videoDetail.value?.let { detail ->
-                _uiState.update {
-                    it.copy(
-                        // 详情接口返回的 cid 是视频默认分P（第一个分P）。仅当进入时
-                        // 未携带 cid（直进播放器，cid=0）才用它补齐；点击指定分P进入时
-                        // 必须保留传入的 cid，覆盖会导致播放的不是所选分P
-                        cid = if (it.cid == 0L) detail.cid else it.cid,
-                        authorMid = detail.author.mid,
-                        authorName = detail.author.name,
-                    )
-                }
-
-                // 自动补全播放列表（多 P 分集与合集），确保即点即播时也能连播下一集
-                val currentList = videoInfoRepository.videoList.value
-                val isListIncomplete =
-                    currentList.isEmpty() ||
-                        (currentList.size == 1 && currentList[0].ugcPages.isNullOrEmpty())
-                if (isListIncomplete) {
-                    val ugcSeason = detail.ugcSeason
-                    if (ugcSeason != null && ugcSeason.sections.isNotEmpty()) {
-                        val targetSection =
-                            ugcSeason.sections.firstOrNull { section ->
-                                section.episodes.any { it.aid == detail.aid }
-                            } ?: ugcSeason.sections.first()
-                        val episodeList =
-                            targetSection.episodes.map { ep ->
-                                val epPages = if (ep.aid == detail.aid) detail.pages.takeIf { it.size > 1 } else null
-                                VideoListItem(
-                                    aid = ep.aid,
-                                    cid = ep.cid,
-                                    title = ep.title,
-                                    ugcPages = epPages,
-                                )
-                            }
-                        videoInfoRepository.updateVideoList(episodeList)
-                    } else if (detail.pages.size > 1) {
-                        videoInfoRepository.updateVideoList(
-                            listOf(
-                                VideoListItem(
-                                    aid = detail.aid,
-                                    cid = detail.cid,
-                                    title = detail.title,
-                                    ugcPages = detail.pages,
-                                ),
-                            ),
+            videoInfoRepository
+                .loadVideoDetail(aid, getApiType(), bvid)
+                ?.takeIf { it.aid == _uiState.value.aid }
+                ?.let { detail ->
+                    _uiState.update {
+                        it.copy(
+                            // 详情接口返回的 cid 是视频默认分P（第一个分P）。仅当进入时
+                            // 未携带 cid（直进播放器，cid=0）才用它补齐；点击指定分P进入时
+                            // 必须保留传入的 cid，覆盖会导致播放的不是所选分P
+                            cid = if (it.cid == 0L) detail.cid else it.cid,
+                            authorMid = detail.author.mid,
+                            authorName = detail.author.name,
                         )
                     }
+                    populateVideoListFromDetail(detail)
+                    val sharedState = videoInfoRepository.videoSharedState.value
+                    val historyCid = sharedState?.lastPlayedCid ?: 0L
+                    val historyTime = sharedState?.lastPlayedTime ?: 0
+                    if (historyCid == _uiState.value.cid && historyTime > 0) {
+                        _uiState.update { it.copy(lastPlayed = historyTime) }
+                    }
                 }
-            }
-            val sharedState = videoInfoRepository.videoSharedState.value
-            val historyCid = sharedState?.lastPlayedCid ?: 0L
-            val historyTime = sharedState?.lastPlayedTime ?: 0
-            if (historyCid == _uiState.value.cid && historyTime > 0) {
-                _uiState.update { it.copy(lastPlayed = historyTime) }
+        }
+
+        /** 根据详情自动补全多 P 分集或合集播放列表，确保即点即播和切集后都能连播下一集。 */
+        private fun populateVideoListFromDetail(detail: VideoDetail) {
+            val currentList = videoInfoRepository.videoListFor(detail.aid)
+            val currentItem = currentList.firstOrNull { it.aid == detail.aid }
+            val isListIncomplete =
+                currentItem == null ||
+                    (currentList.size == 1 && currentItem.ugcPages.isNullOrEmpty())
+            if (!isListIncomplete) return
+
+            val ugcSeason = detail.ugcSeason
+            if (ugcSeason != null && ugcSeason.sections.isNotEmpty()) {
+                val targetSection =
+                    ugcSeason.sections.firstOrNull { section ->
+                        section.episodes.any { it.aid == detail.aid }
+                    } ?: ugcSeason.sections.first()
+                val episodeList =
+                    targetSection.episodes.map { ep ->
+                        val epPages =
+                            if (ep.aid == detail.aid) {
+                                detail.pages.takeIf { it.size > 1 }
+                            } else {
+                                null
+                            }
+                        VideoListItem(
+                            aid = ep.aid,
+                            cid = ep.cid,
+                            title = ep.title,
+                            ugcPages = epPages,
+                        )
+                    }
+                videoInfoRepository.updateVideoList(episodeList)
+            } else if (detail.pages.size > 1) {
+                videoInfoRepository.updateVideoList(
+                    listOf(
+                        VideoListItem(
+                            aid = detail.aid,
+                            cid = detail.cid,
+                            title = detail.title,
+                            ugcPages = detail.pages,
+                        ),
+                    ),
+                )
             }
         }
 
@@ -810,7 +822,7 @@ class PlayerViewModel
 
             val state = _uiState.value
             val shouldUpdateDetail = state.aid != newVideo.aid
-            val shouldUpdateList = videoInfoRepository.videoList.value.none { it.aid == newVideo.aid }
+            val shouldUpdateList = videoInfoRepository.videoListFor(state.aid).none { it.aid == newVideo.aid }
 
             // 切集前上报上一集进度：使用 applicationScope 独立任务，避免与新集周期心跳互相取消
             val previousState = _uiState.value
@@ -895,15 +907,23 @@ class PlayerViewModel
                     deferredDetailJob =
                         viewModelScope.launch(ioDispatcher) {
                             try {
-                                withTimeout(5_000L) {
-                                    videoInfoRepository.loadVideoDetail(newVideo.aid, getApiType())
-                                }
+                                val loadedDetail =
+                                    withTimeout(5_000L) {
+                                        videoInfoRepository.loadVideoDetail(newVideo.aid, getApiType())
+                                    }
                                 // 详情已返回但期间又发起了新的播放请求：本协程过期，
                                 // 不得再写回 cid / 历史进度标记，避免污染新请求的状态
                                 if (currentRequestId != playRequestId) return@launch
-                                val detail = videoInfoRepository.videoDetail.value
-                                if (detail != null && _uiState.value.cid == 0L) {
-                                    _uiState.update { it.copy(cid = detail.cid) }
+                                val detail = loadedDetail ?: videoInfoRepository.videoDetail.value
+                                if (detail != null && detail.aid == _uiState.value.aid) {
+                                    _uiState.update {
+                                        it.copy(
+                                            cid = if (it.cid == 0L) detail.cid else it.cid,
+                                            authorMid = detail.author.mid,
+                                            authorName = detail.author.name,
+                                        )
+                                    }
+                                    populateVideoListFromDetail(detail)
                                 }
                                 // 详情返回后应用历史进度（仅一次性）
                                 val sharedState = videoInfoRepository.videoSharedState.value
@@ -940,10 +960,20 @@ class PlayerViewModel
                     detailJob =
                         viewModelScope.launch(ioDispatcher) {
                             try {
-                                videoInfoRepository.loadVideoDetail(newVideo.aid, getApiType())
+                                val loadedDetail = videoInfoRepository.loadVideoDetail(newVideo.aid, getApiType())
                                 // 陈旧性守卫：详情加载期间已再次发起播放请求时，本协程过期，
                                 // 不得以旧视频的进度覆盖当前 uiState.lastPlayed
                                 if (rid != playRequestId) return@launch
+                                val detail = loadedDetail ?: videoInfoRepository.videoDetail.value
+                                if (detail != null && detail.aid == _uiState.value.aid) {
+                                    _uiState.update {
+                                        it.copy(
+                                            authorMid = detail.author.mid,
+                                            authorName = detail.author.name,
+                                        )
+                                    }
+                                    populateVideoListFromDetail(detail)
+                                }
                                 // 仅当历史 cid 与当前播放 cid 一致时才应用断点续播
                                 val sharedState = videoInfoRepository.videoSharedState.value
                                 val historyCid = sharedState?.lastPlayedCid ?: 0L
@@ -1816,7 +1846,7 @@ class PlayerViewModel
 
         private fun findNextPlayTarget(): NextPlayTarget? {
             val state = _uiState.value
-            val videoList = videoInfoRepository.videoList.value
+            val videoList = videoInfoRepository.videoListFor(state.aid)
             val index = videoList.indexOfFirst { it.aid == state.aid }
             if (index == -1) return null
 
@@ -1833,7 +1863,7 @@ class PlayerViewModel
 
         private fun findPreviousPlayTarget(): NextPlayTarget? {
             val state = _uiState.value
-            val videoList = videoInfoRepository.videoList.value
+            val videoList = videoInfoRepository.videoListFor(state.aid)
             val index = videoList.indexOfFirst { it.aid == state.aid }
             if (index == -1) return null
 
@@ -1867,7 +1897,10 @@ class PlayerViewModel
                 }
                 is NextPlayTarget.VideoItem -> {
                     val isNextEp =
-                        _uiState.value.isPgc || videoInfoRepository.videoList.value.any { it.aid == target.video.aid }
+                        _uiState.value.isPgc ||
+                            videoInfoRepository
+                                .videoListFor(_uiState.value.aid)
+                                .any { it.aid == target.video.aid }
                     val related = videoInfoRepository.relatedVideos.value.firstOrNull { it.aid == target.video.aid }
                     val currentDetails = videoInfoRepository.videoDetail.value
                     val cover =

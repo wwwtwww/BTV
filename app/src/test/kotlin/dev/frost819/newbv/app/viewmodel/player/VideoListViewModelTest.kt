@@ -1,5 +1,6 @@
 package dev.frost819.newbv.app.viewmodel.player
 
+import androidx.lifecycle.viewModelScope
 import com.google.common.truth.Truth.assertThat
 import dev.frost819.newbv.app.data.VideoInfoRepository
 import dev.frost819.newbv.app.entity.player.VideoListItem
@@ -7,6 +8,7 @@ import dev.frost819.newbv.biliapi.entity.video.VideoPage
 import dev.frost819.newbv.biliapi.repositories.VideoDetailRepository
 import io.mockk.mockk
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.cancel
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -45,6 +47,7 @@ class VideoListViewModelTest {
 
     @AfterEach
     fun tearDown() {
+        viewModel.viewModelScope.cancel()
         Dispatchers.resetMain()
     }
 
@@ -267,6 +270,37 @@ class VideoListViewModelTest {
         runTest(testDispatcher) {
             viewModel.setCurrentAid(42L)
             assertThat(viewModel.videoListState.value.videoList).isEmpty()
+        }
+
+    @Test
+    fun `setCurrentAid clears a repository list belonging to another video`() =
+        runTest(testDispatcher) {
+            videoInfoRepository.updateVideoList(sampleVideoList)
+            advanceUntilIdle()
+
+            viewModel.setCurrentAid(999L)
+
+            assertThat(viewModel.videoListState.value.videoList).isEmpty()
+        }
+
+    @Test
+    fun `findNextVideo ignores a repository list belonging to another video`() =
+        runTest(testDispatcher) {
+            viewModel.setCurrentAid(999L)
+            videoInfoRepository.updateVideoList(sampleVideoList)
+            advanceUntilIdle()
+
+            assertThat(viewModel.findNextVideo(currentAid = 100, currentCid = 1001)).isNull()
+        }
+
+    @Test
+    fun `repository list is restored when it contains the current video`() =
+        runTest(testDispatcher) {
+            viewModel.setCurrentAid(200L)
+            videoInfoRepository.updateVideoList(sampleVideoList)
+            advanceUntilIdle()
+
+            assertThat(viewModel.videoListState.value.videoList).containsExactlyElementsIn(sampleVideoList).inOrder()
         }
 
     @Test

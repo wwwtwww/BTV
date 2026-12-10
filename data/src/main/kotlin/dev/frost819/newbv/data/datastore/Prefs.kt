@@ -5,19 +5,22 @@ package dev.frost819.newbv.data.datastore
 import androidx.datastore.core.DataStore
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.edit
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.currentCoroutineContext
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.coroutines.sync.Mutex
-import kotlinx.coroutines.sync.withLock
 import java.util.Date
 import java.util.concurrent.ConcurrentHashMap
 import kotlin.properties.ReadWriteProperty
@@ -136,8 +139,23 @@ object Prefs {
     @Volatile
     private var initialized = false
 
-    /** 持久化写入互斥锁，避免并发 edit 冲突。 */
-    private val persistMutex = Mutex()
+    /** 所有偏好写入共享一个 FIFO 队列，避免 Windows 下多个 edit 同时替换临时文件。 */
+    private val persistQueue = Channel<suspend () -> Unit>(Channel.UNLIMITED)
+
+    /** 串行处理 [persistQueue] 的后台 worker。 */
+    private val persistWorker =
+        scope.launch {
+            for (operation in persistQueue) {
+                // 单次写入失败时继续消费队列，否则后续测试或应用写入会永久等待；worker 自身被取消时必须抛出。
+                try {
+                    operation()
+                } catch (e: CancellationException) {
+                    if (!currentCoroutineContext().isActive) throw e
+                } catch (_: Throwable) {
+                    // 单个持久化失败不中断后续写入队列
+                }
+            }
+        }
 
     // ===== 委托工厂 =====
 
@@ -518,12 +536,10 @@ object Prefs {
     /**
      * 在持久化协程作用域中执行写操作。
      *
-     * 使用互斥锁保证写入串行（DataStore 内部已串行，此处做二次保护避免并发 edit）。
+     * 写入请求进入共享 FIFO 队列，由唯一 worker 串行执行。
      */
     internal fun launchPersist(block: suspend () -> Unit) {
-        scope.launch {
-            persistMutex.withLock { block() }
-        }
+        persistQueue.trySend(block)
     }
 
     /**
@@ -533,7 +549,7 @@ object Prefs {
      */
     suspend fun clear() {
         check(initialized) { "Prefs 未初始化，无法 clear" }
-        dataStore.edit { it.clear() }
+        runPersistAndWait { dataStore.edit { it.clear() } }
         delegateMap.forEach { (_, delegate) -> delegate.resetToDefault() }
     }
 
@@ -555,6 +571,7 @@ object Prefs {
      */
     @androidx.annotation.VisibleForTesting
     fun resetForTesting() {
+        runBlocking { awaitPersistForTesting() }
         initialized = false
         dataStoreRef = null
         delegateMap.forEach { (_, delegate) -> delegate.resetToDefault() }
@@ -565,6 +582,20 @@ object Prefs {
      */
     @androidx.annotation.VisibleForTesting
     suspend fun awaitPersistForTesting() {
-        persistMutex.withLock { }
+        runPersistAndWait { }
+    }
+
+    /** 将需要确认完成的操作追加到同一写入队列，并等待 worker 执行完毕。 */
+    private suspend fun runPersistAndWait(block: suspend () -> Unit) {
+        val completion = CompletableDeferred<Unit>()
+        persistQueue.send {
+            try {
+                block()
+                completion.complete(Unit)
+            } catch (error: Throwable) {
+                completion.completeExceptionally(error)
+            }
+        }
+        completion.await()
     }
 }

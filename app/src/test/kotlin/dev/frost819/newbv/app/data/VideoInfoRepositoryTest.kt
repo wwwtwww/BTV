@@ -14,10 +14,13 @@ import dev.frost819.newbv.biliapi.repositories.VideoDetailRepository
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.runCurrent
 import kotlinx.coroutines.test.runTest
 import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
@@ -237,6 +240,45 @@ class VideoInfoRepositoryTest {
 
             coVerify { videoDetailRepository.getVideoDetail(1L, ApiType.Web, "") }
         }
+
+    @Test
+    fun `stale detail result does not overwrite newer detail`() =
+        runTest(testDispatcher) {
+            val firstDetail = fakeVideoDetail()
+            val secondDetail = fakeVideoDetail(relatedVideos = listOf(fakeRelatedVideo(20)))
+            val firstRequest = CompletableDeferred<VideoDetail>()
+            var requestCount = 0
+            coEvery { videoDetailRepository.getVideoDetail(1L, any(), any()) } coAnswers {
+                requestCount++
+                if (requestCount == 1) firstRequest.await() else secondDetail
+            }
+
+            val first = async { repository.loadVideoDetail(1L, ApiType.Web) }
+            runCurrent()
+
+            val second = async { repository.loadVideoDetail(1L, ApiType.Web) }
+            runCurrent()
+            assertThat(second.await()).isEqualTo(secondDetail)
+            assertThat(repository.videoDetail.value).isEqualTo(secondDetail)
+
+            firstRequest.complete(firstDetail)
+            runCurrent()
+            assertThat(first.await()).isNull()
+            assertThat(repository.videoDetail.value).isEqualTo(secondDetail)
+        }
+
+    @Test
+    fun `videoListFor returns only a list belonging to requested aid`() {
+        val list =
+            listOf(
+                VideoListItem(aid = 10L, cid = 100L, title = "current"),
+                VideoListItem(aid = 20L, cid = 200L, title = "next"),
+            )
+        repository.updateVideoList(list)
+
+        assertThat(repository.videoListFor(10L)).containsExactlyElementsIn(list)
+        assertThat(repository.videoListFor(99L)).isEmpty()
+    }
 
     // ── updateUgcPages ───────────────────────────────────────────────
 

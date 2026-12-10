@@ -1,25 +1,19 @@
 package dev.frost819.newbv.data.repository
 
 import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import com.google.common.truth.Truth.assertThat
+import dev.frost819.newbv.data.datastore.InMemoryPreferencesDataStore
 import dev.frost819.newbv.data.datastore.Prefs
 import dev.frost819.newbv.data.db.dao.SearchHistoryDao
 import dev.frost819.newbv.data.db.entity.SearchHistoryEntity
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockk
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import java.io.File
 import java.util.Date
 
 /**
@@ -32,19 +26,10 @@ class SearchHistoryRepositoryImplTest {
     private lateinit var repository: SearchHistoryRepositoryImpl
     private lateinit var searchHistoryDao: SearchHistoryDao
     private lateinit var dataStore: DataStore<Preferences>
-    private lateinit var tempDir: File
 
     @BeforeEach
     fun setUp() {
-        tempDir =
-            kotlin.io.path
-                .createTempDirectory(prefix = "repo_test")
-                .toFile()
-        dataStore =
-            PreferenceDataStoreFactory.create(
-                scope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
-                produceFile = { File(tempDir, "Test.preferences_pb") },
-            )
+        dataStore = InMemoryPreferencesDataStore()
         Prefs.resetForTesting()
         Prefs.init(dataStore)
 
@@ -54,9 +39,7 @@ class SearchHistoryRepositoryImplTest {
 
     @AfterEach
     fun tearDown() {
-        runBlocking { delay(200) }
         Prefs.resetForTesting()
-        tempDir.deleteRecursively()
     }
 
     // ===== getHistories =====

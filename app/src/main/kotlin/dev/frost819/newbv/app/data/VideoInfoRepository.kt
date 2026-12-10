@@ -10,6 +10,7 @@ import dev.frost819.newbv.core.log.Loggers
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
+import java.util.concurrent.atomic.AtomicLong
 import javax.inject.Inject
 import javax.inject.Singleton
 
@@ -65,6 +66,8 @@ class VideoInfoRepository
         /** 当前视频的共享状态（交互 + 历史）。 */
         val videoSharedState = _videoSharedState.asStateFlow()
 
+        private val detailLoadGeneration = AtomicLong(0L)
+
         /**
          * 更新视频详情（同步相关视频和共享状态）。
          *
@@ -73,6 +76,7 @@ class VideoInfoRepository
          * @param detail 视频详情
          */
         fun updateVideoDetail(detail: VideoDetail) {
+            detailLoadGeneration.incrementAndGet()
             _videoDetail.update { detail }
             _relatedVideos.update { detail.relatedVideos }
             _videoSharedState.update {
@@ -97,26 +101,43 @@ class VideoInfoRepository
             aid: Long,
             preferApiType: ApiType,
             bvid: String = "",
-        ) {
-            runSuspendCatching {
+        ): VideoDetail? {
+            val generation = detailLoadGeneration.incrementAndGet()
+            return runSuspendCatching {
                 val detail = videoDetailRepository.getVideoDetail(aid = aid, preferApiType = preferApiType, bvid = bvid)
-                _videoDetail.update { detail }
-                _relatedVideos.update { detail.relatedVideos }
-                _videoSharedState.update {
-                    VideoSharedState(
-                        aid = detail.aid,
-                        liked = detail.userActions.like,
-                        coined = detail.userActions.coin,
-                        favorited = detail.userActions.favorite,
-                        lastPlayedCid = detail.history.lastPlayedCid,
-                        lastPlayedTime = detail.history.progress,
-                    )
+                // 只允许最后一次详情请求提交共享状态，避免快速切集时旧响应覆盖当前视频。
+                if (generation == detailLoadGeneration.get()) {
+                    _videoDetail.update { detail }
+                    _relatedVideos.update { detail.relatedVideos }
+                    _videoSharedState.update {
+                        VideoSharedState(
+                            aid = detail.aid,
+                            liked = detail.userActions.like,
+                            coined = detail.userActions.coin,
+                            favorited = detail.userActions.favorite,
+                            lastPlayedCid = detail.history.lastPlayedCid,
+                            lastPlayedTime = detail.history.progress,
+                        )
+                    }
+                    logger.info { "Loaded video detail: aid=$aid, related=${detail.relatedVideos.size}" }
                 }
-                logger.info { "Loaded video detail: aid=$aid, related=${detail.relatedVideos.size}" }
+                detail.takeIf { generation == detailLoadGeneration.get() }
             }.onFailure { e ->
                 logger.error(e) { "Failed to load video detail: aid=$aid" }
-            }
+            }.getOrNull()
         }
+
+        /**
+         * 获取属于指定视频会话的播放列表。
+         *
+         * 共享仓库会被详情页、播放器和相关推荐复用。列表中只要包含当前 AID，
+         * 就表示它属于当前播放会话；否则返回空列表，避免沿用上一个播放器会话。
+         *
+         * @param aid 当前视频 AV 号
+         * @return 当前会话的播放列表，AID 不匹配时返回空列表
+         */
+        fun videoListFor(aid: Long): List<VideoListItem> =
+            videoList.value.takeIf { list -> list.any { it.aid == aid } }.orEmpty()
 
         /**
          * 获取视频同时观看人数文案。
@@ -217,6 +238,7 @@ class VideoInfoRepository
 
         /** 重置所有状态。 */
         fun reset() {
+            detailLoadGeneration.incrementAndGet()
             _videoList.update { emptyList() }
             _videoDetail.update { null }
             _relatedVideos.update { emptyList() }

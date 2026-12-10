@@ -35,21 +35,41 @@ class VideoListViewModel
         /**
          * 设置当前播放视频 AV 号，用于过滤 repository 的数据。
          *
-         * 必须在 [init] 之前或同时调用，否则相关视频可能因 aid 不匹配而被过滤。
+         * 必须在播放器页面加载前调用，否则单例仓库中上一个播放器会话的
+         * 播放列表可能短暂显示在当前视频的选集轨中。
          *
          * @param aid 当前视频 AV 号
          */
         fun setCurrentAid(aid: Long) {
             currentAidFlow.value = aid
+            val currentList = videoInfoRepository.videoListFor(aid)
+            val currentRelatedVideos =
+                videoInfoRepository.videoDetail.value
+                    ?.takeIf { it.aid == aid }
+                    ?.relatedVideos
+                    .orEmpty()
+            // 立即同步当前快照：切集事件与 Repository 发射的先后顺序不固定，
+            // 只清理旧列表会让新视频列表在事件先到时永远等不到下一次发射。
+            _videoListState.update {
+                it.copy(
+                    videoList = currentList.takeIf { list -> belongsToCurrentVideo(list, aid) }.orEmpty(),
+                    relatedVideos = currentRelatedVideos,
+                )
+            }
         }
 
         init {
             viewModelScope.launch {
-                videoInfoRepository.videoList
-                    .collect { list ->
-                        if (list.isEmpty()) return@collect
-                        _videoListState.update { it.copy(videoList = list) }
+                combine(
+                    videoInfoRepository.videoList,
+                    currentAidFlow,
+                ) { list, aid ->
+                    list to aid
+                }.collect { (list, aid) ->
+                    _videoListState.update {
+                        it.copy(videoList = list.takeIf { belongsToCurrentVideo(list, aid) }.orEmpty())
                     }
+                }
             }
             viewModelScope.launch {
                 combine(
@@ -65,6 +85,11 @@ class VideoListViewModel
             }
         }
 
+        private fun belongsToCurrentVideo(
+            list: List<VideoListItem>,
+            aid: Long,
+        ): Boolean = aid == 0L || list.any { it.aid == aid }
+
         /**
          * 查找下一个播放目标。
          *
@@ -76,7 +101,7 @@ class VideoListViewModel
             currentAid: Long,
             currentCid: Long,
         ): VideoListItem? {
-            val list = videoInfoRepository.videoList.value
+            val list = videoListState.value.videoList
             val index = list.indexOfFirst { it.aid == currentAid }
             if (index == -1) return null
 
@@ -110,7 +135,7 @@ class VideoListViewModel
             currentAid: Long,
             currentCid: Long,
         ): VideoListItem? {
-            val list = videoInfoRepository.videoList.value
+            val list = videoListState.value.videoList
             val index = list.indexOfFirst { it.aid == currentAid }
             if (index == -1) return null
 

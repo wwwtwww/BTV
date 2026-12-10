@@ -54,6 +54,7 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.TestScope
 import kotlinx.coroutines.test.advanceTimeBy
 import kotlinx.coroutines.test.advanceUntilIdle
 import kotlinx.coroutines.test.resetMain
@@ -63,6 +64,7 @@ import kotlinx.coroutines.test.setMain
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import kotlin.time.Duration.Companion.seconds
 import dev.frost819.newbv.data.datastore.ApiType as DataApiType
 
 /**
@@ -153,6 +155,20 @@ class PlayerViewModelTest {
         unmockkObject(Prefs)
         Dispatchers.resetMain()
     }
+
+    /**
+     * 使用 [testDispatcher] 执行协程测试，并在结束时强制取消 [viewModel] 与 [applicationScope]，
+     * 防止断言失败提前退出时，后台无限循环（如时钟/在线人数轮询）阻塞 `runTest` 调度器。
+     */
+    private fun runPlayerTest(block: suspend TestScope.() -> Unit) =
+        runTest(testDispatcher, timeout = 10.seconds) {
+            try {
+                block()
+            } finally {
+                runCatching { viewModel.viewModelScope.cancel() }
+                runCatching { applicationScope.cancel() }
+            }
+        }
 
     // ── Helpers ──────────────────────────────────────────────
 
@@ -260,7 +276,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `togglePlayPause pauses when playing`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
             every { mockPlayer.isPlaying } returns true
 
@@ -271,7 +287,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `togglePlayPause starts when paused`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
             every { mockPlayer.isPlaying } returns false
 
@@ -282,7 +298,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `togglePlayPause does nothing when player is null`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             viewModel.togglePlayPause()
         }
 
@@ -290,7 +306,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `seekToTime updates seekerState`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
 
             viewModel.seekToTime(5000L)
@@ -303,7 +319,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `backToStart seeks to 0 and clears showBackToStart`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
             updateUiState { it.copy(showBackToStart = true) }
 
@@ -317,9 +333,9 @@ class PlayerViewModelTest {
 
     @Test
     fun `playNewVideo clears playData and resets UI state`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             coEvery { videoPlayRepository.getPlayData(any(), any(), any()) } coAnswers {
-                delay(Long.MAX_VALUE)
+                CompletableDeferred<PlayData>().await()
                 error("unreachable")
             }
 
@@ -337,9 +353,9 @@ class PlayerViewModelTest {
 
     @Test
     fun `playNewVideo emits videoSwitchEvent`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             coEvery { videoPlayRepository.getPlayData(any(), any(), any()) } coAnswers {
-                delay(Long.MAX_VALUE)
+                CompletableDeferred<PlayData>().await()
                 error("unreachable")
             }
 
@@ -355,10 +371,10 @@ class PlayerViewModelTest {
 
     @Test
     fun `playNewVideo pauses old player`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
             coEvery { videoPlayRepository.getPlayData(any(), any(), any()) } coAnswers {
-                delay(Long.MAX_VALUE)
+                CompletableDeferred<PlayData>().await()
                 error("unreachable")
             }
 
@@ -371,16 +387,18 @@ class PlayerViewModelTest {
 
     @Test
     fun `playNewVideo with same aid but new cid discards stale deferred detail job`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             // cid==0 进入：详情协程挂起在加载中，详情返回的默认分P cid=111
             val detailFlow = MutableStateFlow<VideoDetail?>(null)
             every { videoInfoRepository.videoDetail } returns detailFlow
-            coEvery { videoInfoRepository.loadVideoDetail(any(), any()) } coAnswers {
+            val detail = fakeVideoDetail(cid = 111L)
+            coEvery { videoInfoRepository.loadVideoDetail(any(), any(), any()) } coAnswers {
                 delay(3_000L)
-                detailFlow.value = fakeVideoDetail(cid = 111L)
+                detailFlow.value = detail
+                detail
             }
             coEvery { videoPlayRepository.getPlayData(any(), any(), any()) } coAnswers {
-                delay(Long.MAX_VALUE)
+                CompletableDeferred<PlayData>().await()
                 error("unreachable")
             }
 
@@ -408,7 +426,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `playNewVideo cid nonzero stale detail coroutine does not overwrite lastPlayed`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             // Given: 视频 A 的历史进度（cid=100 处断点 60s）
             val sharedFlow =
                 MutableStateFlow(
@@ -418,14 +436,15 @@ class PlayerViewModelTest {
 
             // loadVideoDetail(aid=10) 挂起直到测试手动释放
             val firstDetailGate = CompletableDeferred<Unit>()
-            coEvery { videoInfoRepository.loadVideoDetail(aid = 10L, preferApiType = any()) } coAnswers {
+            coEvery { videoInfoRepository.loadVideoDetail(aid = 10L, preferApiType = any(), bvid = any()) } coAnswers {
                 firstDetailGate.await()
+                null
             }
-            coEvery { videoInfoRepository.loadVideoDetail(aid = 20L, preferApiType = any()) } coAnswers { }
+            coEvery { videoInfoRepository.loadVideoDetail(aid = 20L, preferApiType = any(), bvid = any()) } returns null
 
             // getPlayData 挂起不返回（本例不验证资源加载流程）
             coEvery { videoPlayRepository.getPlayData(any(), any(), any()) } coAnswers {
-                delay(Long.MAX_VALUE)
+                CompletableDeferred<PlayData>().await()
                 error("unreachable")
             }
 
@@ -453,13 +472,16 @@ class PlayerViewModelTest {
 
     @Test
     fun `playNewVideo cancels in-flight heartbeat of previous episode`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             every { Prefs.incognitoMode } returns false
             setVideoPlayer(mockPlayer)
             every { mockPlayer.currentPosition } returns 30_000L
             every { mockPlayer.duration } returns 120_000L
             coEvery { videoPlayRepository.getPlayData(any(), any(), any()) } coAnswers {
-                delay(Long.MAX_VALUE)
+                CompletableDeferred<PlayData>().await()
+            }
+            coEvery { videoPlayRepository.getPlayData(any(), any(), any()) } coAnswers {
+                CompletableDeferred<PlayData>().await()
                 error("unreachable")
             }
 
@@ -524,7 +546,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `init fetches online watching immediately when cid ready`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             coEvery { videoInfoRepository.getOnlineWatchingText(any(), any(), any()) } returns "9.4万+"
 
             initSession(aid = 10, cid = 20)
@@ -536,7 +558,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `online watching refreshes periodically every 60s`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             var calls = 0
             coEvery { videoInfoRepository.getOnlineWatchingText(any(), any(), any()) } coAnswers {
                 calls++
@@ -559,7 +581,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `online watching keeps previous text on refresh failure`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             var calls = 0
             coEvery { videoInfoRepository.getOnlineWatchingText(any(), any(), any()) } coAnswers {
                 calls++
@@ -578,9 +600,9 @@ class PlayerViewModelTest {
 
     @Test
     fun `playNewVideo clears online watching then refetches for new cid instantly`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             coEvery { videoPlayRepository.getPlayData(any(), any(), any()) } coAnswers {
-                delay(Long.MAX_VALUE)
+                CompletableDeferred<PlayData>().await()
                 error("unreachable")
             }
             var calls = 0
@@ -609,7 +631,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `online watching skips fetch while cid not ready and fetches once it becomes valid`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             var calls = 0
             coEvery { videoInfoRepository.getOnlineWatchingText(any(), any(), any()) } coAnswers {
                 calls++
@@ -633,7 +655,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `online watching does not refetch when unrelated state changes`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             var calls = 0
             coEvery { videoInfoRepository.getOnlineWatchingText(any(), any(), any()) } coAnswers {
                 calls++
@@ -655,7 +677,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `updatePlaySpeed updates state and player`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
 
             viewModel.updatePlaySpeed(1.5f)
@@ -666,7 +688,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `updatePlaySpeed with forceUpdate applies even when unchanged`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
 
             viewModel.updatePlaySpeed(1f, forceUpdate = true)
@@ -677,7 +699,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `updatePlaySpeed does nothing when speed unchanged and not forced`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
 
             viewModel.updatePlaySpeed(1f)
@@ -690,7 +712,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `toggleLoop toggles isLooping`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             assertThat(viewModel.uiState.value.isLooping).isFalse()
 
             viewModel.toggleLoop()
@@ -704,7 +726,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `updateVideoAspectRatio updates state`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             viewModel.updateVideoAspectRatio(VideoAspectRatio.FourToThree)
 
             assertThat(viewModel.uiState.value.aspectRatio).isEqualTo(VideoAspectRatio.FourToThree)
@@ -712,7 +734,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `cycleVideoAspectRatio cycles through aspect ratios and updates state`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             viewModel.updateVideoAspectRatio(VideoAspectRatio.Default)
             val next1 = viewModel.cycleVideoAspectRatio()
             assertThat(next1).isEqualTo(VideoAspectRatio.Crop)
@@ -727,7 +749,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `onError sets PlayerState Error and clears isBuffering`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             val listener = getVideoPlayerListener()
             updateUiState { it.copy(isBuffering = true) }
 
@@ -741,7 +763,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `onError with null message uses default`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             val listener = getVideoPlayerListener()
 
             listener.onError(RuntimeException())
@@ -753,7 +775,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `onPlay sets PlayerState Playing and clears isBuffering`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             val listener = getVideoPlayerListener()
             updateUiState { it.copy(isBuffering = true) }
 
@@ -766,7 +788,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `onPlay with lastPlayed greater than zero seeks and clears lastPlayed`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
             val listener = getVideoPlayerListener()
             updateUiState { it.copy(lastPlayed = 30, isBuffering = true) }
@@ -780,7 +802,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `onPause sets PlayerState Paused`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             val listener = getVideoPlayerListener()
 
             listener.onPause()
@@ -790,7 +812,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `onBuffering sets isBuffering true`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             val listener = getVideoPlayerListener()
 
             listener.onBuffering()
@@ -800,7 +822,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `onEnd sets PlayerState Ended and emits PlayEnded effect`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             val listener = getVideoPlayerListener()
 
             viewModel.uiEffect.test {
@@ -818,7 +840,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `onPlaybackEnded with looping calls backToStart`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
             updateUiState { it.copy(isLooping = true) }
 
@@ -830,7 +852,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `onPlaybackEnded without looping calls checkAndPlayNext`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             every { Prefs.actionAfterPlay } returns ActionAfterPlay.Pause
             updateUiState { it.copy(isLooping = false) }
 
@@ -844,7 +866,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `checkAndPlayNext with Pause action does nothing`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             every { Prefs.actionAfterPlay } returns ActionAfterPlay.Pause
 
             viewModel.checkAndPlayNext()
@@ -855,7 +877,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `checkAndPlayNext with Exit action emits FinishActivity`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             every { Prefs.actionAfterPlay } returns ActionAfterPlay.Exit
 
             viewModel.uiEffect.test {
@@ -869,7 +891,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `checkAndPlayNext with PlayNext and no next target emits FinishActivity`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             every { Prefs.actionAfterPlay } returns ActionAfterPlay.PlayNext
 
             viewModel.uiEffect.test {
@@ -883,7 +905,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `checkAndPlayNext with PlayRelated shows countdown`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             every { Prefs.actionAfterPlay } returns ActionAfterPlay.PlayRelated
             every { videoInfoRepository.relatedVideos } returns
                 MutableStateFlow(
@@ -911,7 +933,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `checkAndPlayNext with PlayRelated and no related videos falls through to PlayNext`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             every { Prefs.actionAfterPlay } returns ActionAfterPlay.PlayRelated
             every { videoInfoRepository.relatedVideos } returns MutableStateFlow(emptyList())
 
@@ -926,7 +948,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `checkAndPlayNext with multi-page video triggers countdown for next page`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             every { Prefs.actionAfterPlay } returns ActionAfterPlay.PlayNext
             updateUiState { it.copy(aid = 1L, cid = 100L) }
             val parentItem =
@@ -956,7 +978,7 @@ class PlayerViewModelTest {
                             ),
                         ),
                 )
-            every { videoInfoRepository.videoList } returns MutableStateFlow(listOf(parentItem))
+            every { videoInfoRepository.videoListFor(1L) } returns listOf(parentItem)
 
             viewModel.checkAndPlayNext()
             runCurrent()
@@ -966,7 +988,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `playNewVideo preserves current mediaProfile quality`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             updateUiState {
                 it.copy(
                     mediaProfileState =
@@ -993,7 +1015,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `cancelPlayNext clears showSkipToNextEp and nextPlayInfo`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             updateUiState {
                 it.copy(
                     showSkipToNextEp = true,
@@ -1013,7 +1035,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `cancelled countdown does not overwrite uiState when cancelled`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             every { Prefs.actionAfterPlay } returns ActionAfterPlay.PlayRelated
             every { videoInfoRepository.relatedVideos } returns
                 MutableStateFlow(
@@ -1060,7 +1082,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `updateMediaProfile updates quality in state`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             viewModel.updateMediaProfile(MediaProfileSettingAction.SetQuality(116))
 
             assertThat(viewModel.uiState.value.mediaProfileState.qualityId).isEqualTo(116)
@@ -1068,7 +1090,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `updateMediaProfile updates videoCodec in state`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             viewModel.updateMediaProfile(MediaProfileSettingAction.SetVideoCodec(VideoCodec.HEVC))
 
             assertThat(viewModel.uiState.value.mediaProfileState.videoCodec).isEqualTo(VideoCodec.HEVC)
@@ -1076,7 +1098,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `updateMediaProfile updates audio in state`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             viewModel.updateMediaProfile(MediaProfileSettingAction.SetAudio(Audio.A132K))
 
             assertThat(viewModel.uiState.value.mediaProfileState.audio).isEqualTo(Audio.A132K)
@@ -1084,7 +1106,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `updateMediaProfile does nothing when state unchanged`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             val before = viewModel.uiState.value.mediaProfileState
 
             viewModel.updateMediaProfile(MediaProfileSettingAction.SetQuality(80))
@@ -1094,7 +1116,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `updateMediaProfile with player pauses and re-resolves`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
             every { mockPlayer.currentPosition } returns 5000L
 
@@ -1109,7 +1131,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `detachPlayer releases player and sets videoPlayer to null`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
 
             viewModel.detachPlayer()
@@ -1120,7 +1142,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `detachPlayer does nothing when player is null`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             viewModel.detachPlayer()
 
             assertThat(viewModel.videoPlayer).isNull()
@@ -1128,7 +1150,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `detachPlayer triggers final heartbeat in applicationScope with timeout`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             every { Prefs.incognitoMode } returns false
             setVideoPlayer(mockPlayer)
             every { mockPlayer.currentPosition } returns 12_000L
@@ -1161,7 +1183,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `session initialization state toggles correctly`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             assertThat(viewModel.hasInitializedSession).isFalse()
 
             viewModel.init(
@@ -1188,11 +1210,14 @@ class PlayerViewModelTest {
 
     @Test
     fun `playNewVideo uploads previous episode progress in applicationScope without cancellation`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             every { Prefs.incognitoMode } returns false
             setVideoPlayer(mockPlayer)
             every { mockPlayer.currentPosition } returns 30_000L
             every { mockPlayer.duration } returns 120_000L
+            coEvery { videoPlayRepository.getPlayData(any(), any(), any()) } coAnswers {
+                CompletableDeferred<PlayData>().await()
+            }
 
             viewModel.init(
                 aid = 100L,
@@ -1236,7 +1261,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `trySendHeartbeat does not update local history`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
             every { mockPlayer.currentPosition } returns 5000L
             every { mockPlayer.duration } returns 60000L
@@ -1274,7 +1299,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `onError falls back to next CDN candidate when autoSelectCdn enabled`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
             every { Prefs.autoSelectCdn } returns true
             every { mockPlayer.currentPosition } returns 5000L
@@ -1294,7 +1319,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `onError sets error when no remaining CDN candidate`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
             every { Prefs.autoSelectCdn } returns true
             setCdnCandidates(
@@ -1309,7 +1334,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `onError sets error when autoSelectCdn disabled`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
             every { Prefs.autoSelectCdn } returns false
             setCdnCandidates(
@@ -1343,7 +1368,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `onVideoDecodeUnsupported falls back to next decodable codec and toasts`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
             every { mockPlayer.currentPosition } returns 1000L
             setPlayData(
@@ -1385,7 +1410,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `onVideoDecodeUnsupported falls back to untried combo even if capability rejects all`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             // 能力判定认为全部不可解，但仍有未尝试组合 → 应兜底尝试而非直接报错
             setVideoPlayer(mockPlayer)
             every { mockPlayer.currentPosition } returns 1000L
@@ -1447,7 +1472,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `updateMediaProfile refreshes available codecs for new quality`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setPlayData(
                 PlayData(
                     dashVideos =
@@ -1466,7 +1491,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `updateMediaProfile resolves url by target codec`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
             every { mockPlayer.currentPosition } returns 0L
             setPlayData(
@@ -1495,7 +1520,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `onVideoDecodeUnsupported fails when no candidate left`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
             every { mockPlayer.currentPosition } returns 1000L
             setPlayData(
@@ -1522,6 +1547,7 @@ class PlayerViewModelTest {
 
     private fun fakeVideoDetail(cid: Long): VideoDetail {
         val detail = mockk<VideoDetail>(relaxed = true)
+        every { detail.aid } returns 10L
         every { detail.cid } returns cid
         every { detail.author } returns Author(mid = 42L, name = "UP", face = "face")
         return detail
@@ -1529,10 +1555,11 @@ class PlayerViewModelTest {
 
     @Test
     fun `loadVideoDetail preserves clicked part cid`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             // 回归：点击指定分P进入播放器时，详情接口返回的默认分P cid（第一个分P）
             // 不得覆盖传入的 cid，否则播放的不是所选分P
-            every { videoInfoRepository.videoDetail } returns MutableStateFlow(fakeVideoDetail(cid = 111L))
+            val detail = fakeVideoDetail(cid = 111L)
+            coEvery { videoInfoRepository.loadVideoDetail(any(), any(), any()) } returns detail
             updateUiState { it.copy(aid = 10, cid = 333L) }
 
             viewModel.loadVideoDetail(aid = 10)
@@ -1545,9 +1572,10 @@ class PlayerViewModelTest {
 
     @Test
     fun `loadVideoDetail fills default cid when entry cid is zero`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             // 直进播放器（route.cid = 0）时用详情返回的默认分P补齐
-            every { videoInfoRepository.videoDetail } returns MutableStateFlow(fakeVideoDetail(cid = 111L))
+            val detail = fakeVideoDetail(cid = 111L)
+            coEvery { videoInfoRepository.loadVideoDetail(any(), any(), any()) } returns detail
             updateUiState { it.copy(aid = 10, cid = 0L) }
 
             viewModel.loadVideoDetail(aid = 10)
@@ -1584,11 +1612,11 @@ class PlayerViewModelTest {
 
     @Test
     fun `retryPlayback downgrades to next lower quality when requested`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
             every { mockPlayer.currentPosition } returns 45000L
             coEvery { videoPlayRepository.getPlayData(any(), any(), any()) } coAnswers {
-                delay(Long.MAX_VALUE)
+                CompletableDeferred<PlayData>().await()
                 error("unreachable")
             }
 
@@ -1613,7 +1641,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `buffering watchdog transitions to Error after timeout`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             every { Prefs.autoSelectCdn } returns false
             val listener = getVideoPlayerListener()
 
@@ -1639,7 +1667,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `buffering watchdog cancels when playback starts`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             every { Prefs.autoSelectCdn } returns false
             val listener = getVideoPlayerListener()
 
@@ -1667,7 +1695,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `buffering watchdog does not trigger error when state is Ended`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             every { Prefs.autoSelectCdn } returns false
             val listener = getVideoPlayerListener()
 
@@ -1692,7 +1720,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `buffering watchdog dismisses and does not trigger error when player is actually playing`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             every { Prefs.autoSelectCdn } returns false
             val listener = getVideoPlayerListener()
             setVideoPlayer(mockPlayer)
@@ -1717,7 +1745,7 @@ class PlayerViewModelTest {
 
     @Test
     fun `retryPlayback transitions to Error state when play url resolution throws exception`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
             every { mockPlayer.currentPosition } returns 30000L
             coEvery { videoPlayRepository.getPlayData(any(), any(), any()) } throws
@@ -1756,7 +1784,7 @@ class PlayerViewModelTest {
      */
     @Test
     fun `playNewVideo to cid-zero cancels in-flight loadVideoJob of previous video`() =
-        runTest(testDispatcher) {
+        runPlayerTest {
             setVideoPlayer(mockPlayer)
 
             // 视频 A：getPlayData 挂起不返回，模拟网络延迟
@@ -1765,8 +1793,8 @@ class PlayerViewModelTest {
                 awaitCancellation()
             }
             // 视频 B：cid==0 走 deferredDetailJob，详情加载也挂起（本例不关心 B 的加载完成）
-            coEvery { videoInfoRepository.loadVideoDetail(aid = 20L, preferApiType = any()) } coAnswers {
-                delay(Long.MAX_VALUE)
+            coEvery { videoInfoRepository.loadVideoDetail(aid = 20L, preferApiType = any(), bvid = any()) } coAnswers {
+                awaitCancellation()
             }
 
             // Step 1: 播放视频 A（cid=100）—— loadVideoJob 启动，停在 awaitCancellation

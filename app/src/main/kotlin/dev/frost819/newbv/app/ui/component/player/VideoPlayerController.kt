@@ -45,6 +45,7 @@ import dev.frost819.newbv.app.ui.state.player.PlayerErrorType
 import dev.frost819.newbv.app.ui.state.player.PlayerState
 import dev.frost819.newbv.app.ui.state.player.PlayerUiState
 import dev.frost819.newbv.app.ui.state.player.SeekerState
+import dev.frost819.newbv.app.util.PlayerConstants
 import dev.frost819.newbv.app.util.VideoShotImageCache
 import dev.frost819.newbv.biliapi.entity.video.Subtitle
 import dev.frost819.newbv.core.focus.isMenuKey
@@ -149,7 +150,7 @@ fun VideoPlayerController(
     var currentBrightness by remember { mutableFloatStateOf(-1f) }
 
     fun calCoefficient(): Long =
-        if (System.currentTimeMillis() - lastSeekChangeTime < 200) {
+        if (System.currentTimeMillis() - lastSeekChangeTime < PlayerConstants.SEEK_ACCELERATION_WINDOW_MS) {
             seekChangeCount++
             seekChangeCount / 5
         } else {
@@ -160,7 +161,9 @@ fun VideoPlayerController(
     fun onTimeForward() {
         isSeeking = true
         val coefficient = calCoefficient()
-        val step = 10_000L + coefficient * 5_000L
+        val step =
+            PlayerConstants.SEEK_BASE_INCREMENT_MS +
+                coefficient * PlayerConstants.SEEK_STEP_INCREMENT_MS
         goTime = (goTime + step).coerceAtMost(seekerState.value.totalDuration)
         lastSeekChangeTime = System.currentTimeMillis()
     }
@@ -168,7 +171,9 @@ fun VideoPlayerController(
     fun onTimeBack() {
         isSeeking = true
         val coefficient = calCoefficient()
-        val step = 10_000L + coefficient * 5_000L
+        val step =
+            PlayerConstants.SEEK_BASE_INCREMENT_MS +
+                coefficient * PlayerConstants.SEEK_STEP_INCREMENT_MS
         goTime = (goTime - step).coerceAtLeast(0L)
         lastSeekChangeTime = System.currentTimeMillis()
     }
@@ -177,7 +182,7 @@ fun VideoPlayerController(
         seekCountdown?.cancel()
         seekCountdown =
             scope.launch {
-                delay(1000)
+                delay(PlayerConstants.SEEK_EXECUTE_DELAY_MS)
                 onGoTime(goTime)
                 if (uiState.playerState != PlayerState.Playing) onPlay()
                 isSeeking = false
@@ -367,6 +372,20 @@ fun VideoPlayerController(
                 return true
             }
 
+            // 媒体遥控器的快退/快进键应直接作用于进度，即使 OSD 已展开且焦点
+            // 当前在播放、清晰度等按钮上。否则按键会被按钮行的焦点导航吞掉。
+            Key.MediaRewind, Key.MediaFastForward -> {
+                if (!showMenuController && !showListController && !showRelatedVideosController) {
+                    showInfoSeekController = true
+                    if (event.key == Key.MediaRewind) {
+                        onDirectionLeft()
+                    } else {
+                        onDirectionRight()
+                    }
+                }
+                return true
+            }
+
             Key.MediaPlayPause -> {
                 onPlay()
                 return true
@@ -432,7 +451,7 @@ fun VideoPlayerController(
                     return true
                 }
 
-                Key.DirectionLeft, Key.MediaRewind -> {
+                Key.DirectionLeft -> {
                     if (uiState.showSkipToNextEp) {
                         onCancelSkipToNextEp()
                         return true
@@ -442,7 +461,7 @@ fun VideoPlayerController(
                     return true
                 }
 
-                Key.DirectionRight, Key.MediaFastForward -> {
+                Key.DirectionRight -> {
                     showInfoSeekController = true
                     onDirectionRight()
                     return true
@@ -467,6 +486,23 @@ fun VideoPlayerController(
                         showRelatedVideosController &&
                         event.type == KeyEventType.KeyDown
                     ) {
+                        return@onPreviewKeyEvent true
+                    }
+                    val onlyInfoSeekVisible =
+                        showInfoSeekController &&
+                            !showMenuController &&
+                            !showListController &&
+                            !showRelatedVideosController
+                    val isSeekPreviewKey =
+                        event.key == Key.MediaRewind ||
+                            event.key == Key.MediaFastForward ||
+                            (isSeeking && (event.key == Key.DirectionLeft || event.key == Key.DirectionRight))
+                    if (event.type == KeyEventType.KeyDown && onlyInfoSeekVisible && isSeekPreviewKey) {
+                        if (event.key == Key.DirectionLeft || event.key == Key.MediaRewind) {
+                            onDirectionLeft()
+                        } else {
+                            onDirectionRight()
+                        }
                         return@onPreviewKeyEvent true
                     }
                     val confirmKeys = listOf(Key.DirectionCenter, Key.Enter, Key.Spacebar)

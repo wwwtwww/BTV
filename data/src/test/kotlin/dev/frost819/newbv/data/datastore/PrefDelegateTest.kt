@@ -1,16 +1,12 @@
 package dev.frost819.newbv.data.datastore
 
 import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.intPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import com.google.common.truth.Truth.assertThat
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
@@ -19,7 +15,6 @@ import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.assertThrows
-import java.io.File
 
 /**
  * [PrefDelegate] 与 [Prefs] 辅助方法的单元测试。
@@ -30,21 +25,12 @@ import java.io.File
  */
 class PrefDelegateTest {
     private lateinit var dataStore: DataStore<Preferences>
-    private lateinit var tempDir: File
 
     private val dummy: String = ""
 
     @BeforeEach
     fun setUp() {
-        tempDir =
-            kotlin.io.path
-                .createTempDirectory(prefix = "delegate_test")
-                .toFile()
-        dataStore =
-            PreferenceDataStoreFactory.create(
-                scope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
-                produceFile = { File(tempDir, "Test.preferences_pb") },
-            )
+        dataStore = InMemoryPreferencesDataStore()
         Prefs.resetForTesting()
         Prefs.init(dataStore)
     }
@@ -52,7 +38,6 @@ class PrefDelegateTest {
     @AfterEach
     fun tearDown() {
         Prefs.resetForTesting()
-        tempDir.deleteRecursively()
     }
 
     // ===== PrefDelegate getValue / setValue =====

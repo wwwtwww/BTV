@@ -1,48 +1,34 @@
 package dev.frost819.newbv.data.datastore
 
 import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import com.google.common.truth.Truth.assertThat
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
-import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.withTimeout
 import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
-import java.io.File
 
 /**
  * [Prefs] 的单元测试。
  *
  * 验证偏好设置的默认值、读写、枚举映射、buvid 自动生成。
- * 使用临时文件创建真实 DataStore，不依赖 Android 环境。
+ * 使用内存版 DataStore 替身，不依赖 Android 环境或本地文件重命名。
  */
 class PrefsTest {
     private lateinit var dataStore: DataStore<Preferences>
-    private lateinit var tempDir: File
 
     @BeforeEach
     fun setUp() {
-        tempDir =
-            kotlin.io.path
-                .createTempDirectory(prefix = "prefs_test")
-                .toFile()
-        dataStore =
-            PreferenceDataStoreFactory.create(
-                scope = CoroutineScope(Dispatchers.IO + SupervisorJob()),
-                produceFile = { File(tempDir, "Test.preferences_pb") },
-            )
         Prefs.resetForTesting()
+        dataStore = InMemoryPreferencesDataStore()
         Prefs.init(dataStore)
     }
 
     @AfterEach
     fun tearDown() {
         Prefs.resetForTesting()
-        tempDir.deleteRecursively()
     }
 
     // ===== 默认值测试 =====
@@ -306,9 +292,19 @@ class PrefsTest {
             Prefs.isLogin = true
             awaitAsyncWrite()
 
-            // 重置并重新初始化（模拟应用重启）
+            // DataStore 会先发出当前快照；等待目标键出现，避免把首帧默认值误判为未持久化。
+            val persisted =
+                withTimeout(5_000L) {
+                    dataStore.data.first {
+                        it[PrefKeys.uid] == 99999L && it[PrefKeys.isLogin] == true
+                    }
+                }
+            assertThat(persisted[PrefKeys.uid]).isEqualTo(99999L)
+            assertThat(persisted[PrefKeys.isLogin]).isTrue()
+
+            // 重置内存缓存并重新初始化同一个 DataStore，验证已经完成的磁盘写入。
             Prefs.resetForTesting()
-            Prefs.init(dataStore)
+            Prefs.initSuspend(dataStore)
 
             assertThat(Prefs.uid).isEqualTo(99999L)
             assertThat(Prefs.isLogin).isTrue()
@@ -495,6 +491,5 @@ class PrefsTest {
      */
     private suspend fun awaitAsyncWrite() {
         Prefs.awaitPersistForTesting()
-        delay(50)
     }
 }

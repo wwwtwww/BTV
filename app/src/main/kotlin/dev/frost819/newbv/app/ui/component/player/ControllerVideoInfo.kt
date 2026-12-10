@@ -11,6 +11,7 @@ import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.focusable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.layout.Arrangement
@@ -551,13 +552,15 @@ fun ControllerVideoInfoBottom(
     val quickMenuAnchorRootX = remember { mutableStateMapOf<VodQuickMenuType, Float>() }
     var isSeekFocused by remember { mutableStateOf(false) }
 
-    LaunchedEffect(Unit) {
+    LaunchedEffect(show, isSeeking) {
         // TV 遥控器输入焦点时序：延迟 50ms（约 2-3 帧垂直同步），
         // 等待 OSD 展开动画及操作栏节点完全组合并挂载至 Compose Focus 树节点，
         // 避免未完成挂载时直接 safeRequestFocus 导致请求静默失效（详见 AGENTS.md §8.2.1）。
+        if (!show) return@LaunchedEffect
         delay(50)
-        // 初始呼出焦点直达按钮行第1项，消灭进入设置必须先往下按一次的痛点
-        runSuspendCatching { playPauseFocusRequester.safeRequestFocus() }
+        // OSD 首次展开时把焦点放到进度条，遥控器左右键即可直接快退/快进；
+        // 向下键仍会进入播放按钮行，再次向下可打开选集或相关推荐。
+        runSuspendCatching { seekFocusRequester.safeRequestFocus() }
     }
 
     // 快捷菜单可见性变化通知：打开时暂停 OSD 自动隐藏，关闭时恢复
@@ -625,6 +628,7 @@ fun ControllerVideoInfoBottom(
                             ),
                         shape = BVShape.small,
                     ).focusRequester(seekFocusRequester)
+                    .onFocusChanged { isSeekFocused = it.isFocused }
                     .pointerInput(seekerState.totalDuration) {
                         awaitEachGesture {
                             val firstDown =
@@ -689,7 +693,7 @@ fun ControllerVideoInfoBottom(
 
                             else -> false
                         }
-                    }.onFocusChanged { isSeekFocused = it.isFocused },
+                    }.focusable(),
         ) {
             VideoProgressSeek(
                 modifier = Modifier.fillMaxWidth(),
@@ -1110,6 +1114,15 @@ fun ControllerVideoInfoBottom(
                                 onShowRelatedVideos()
                                 return@onKeyEvent true
                             }
+                        }
+                        if (it.key == Key.MediaRewind || it.key == Key.MediaFastForward) {
+                            if (it.type == KeyEventType.KeyUp) return@onKeyEvent true
+                            if (it.key == Key.MediaRewind) {
+                                onDirectionLeft()
+                            } else {
+                                onDirectionRight()
+                            }
+                            return@onKeyEvent true
                         }
                         false
                     }.padding(horizontal = 24.dp, vertical = 8.dp),
