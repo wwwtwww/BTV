@@ -2,13 +2,17 @@ package dev.frost819.newbv.biliapi.entity.video
 
 import com.google.common.truth.Truth.assertThat
 import dev.frost819.newbv.biliapi.http.BiliHttpApi
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
 
 /**
  * [VideoShot] 的单元测试。
@@ -16,15 +20,26 @@ import org.junit.jupiter.api.Test
  * 通过 mock [BiliHttpApi] 验证 `fromVideoShot` 的图片下载、二进制解析逻辑，
  * 以及各种失败场景的处理。
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class VideoShotTest {
+    @BeforeAll
+    fun setUpMockk() {
+        mockkObject(BiliHttpApi)
+    }
+
+    @AfterAll
+    fun tearDownMockk() {
+        unmockkObject(BiliHttpApi)
+    }
+
     @BeforeEach
     fun setUp() {
-        mockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
     }
 
     @AfterEach
     fun tearDown() {
-        unmockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
     }
 
     @Test

@@ -13,13 +13,17 @@ import dev.frost819.newbv.biliapi.http.entity.login.sms.SendSmsResponse
 import dev.frost819.newbv.biliapi.http.entity.login.sms.SmsLoginResponse
 import io.ktor.http.Cookie
 import io.ktor.util.date.GMTDate
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
 
 /**
  * [LoginRepository] 的单元测试。
@@ -27,18 +31,29 @@ import org.junit.jupiter.api.Test
  * 通过 MockK 模拟 [BiliPassportHttpApi] 单例，验证二维码登录流程、验证码申请、
  * 短信发送等逻辑。不依赖真实网络。
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class LoginRepositoryUnitTest {
     private lateinit var repository: LoginRepository
 
+    @BeforeAll
+    fun setUpMockk() {
+        mockkObject(BiliPassportHttpApi)
+    }
+
+    @AfterAll
+    fun tearDownMockk() {
+        unmockkObject(BiliPassportHttpApi)
+    }
+
     @BeforeEach
     fun setUp() {
-        mockkObject(BiliPassportHttpApi)
+        clearMocks(BiliPassportHttpApi)
         repository = LoginRepository()
     }
 
     @AfterEach
     fun tearDown() {
-        unmockkObject(BiliPassportHttpApi)
+        clearMocks(BiliPassportHttpApi)
     }
 
     // ------------------------------------------------------------------

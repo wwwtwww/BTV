@@ -14,15 +14,19 @@ import dev.frost819.newbv.biliapi.http.entity.video.VideoInfo
 import dev.frost819.newbv.biliapi.http.entity.video.VideoOwner
 import dev.frost819.newbv.biliapi.http.entity.video.VideoRights
 import dev.frost819.newbv.biliapi.http.entity.video.VideoStat
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.Json
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
 
 /**
  * [RecommendVideoRepository] 的单元测试。
@@ -30,14 +34,25 @@ import org.junit.jupiter.api.Test
  * 通过 MockK 模拟 [BiliHttpApi] 单例，验证热门视频与推荐视频获取的
  * Web 路径参数传递、分页递增与数据转换。不依赖真实网络。
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class RecommendVideoRepositoryUnitTest {
     private lateinit var repository: RecommendVideoRepository
     private lateinit var authRepository: AuthRepository
     private lateinit var channelRepository: ChannelRepository
 
+    @BeforeAll
+    fun setUpMockk() {
+        mockkObject(BiliHttpApi)
+    }
+
+    @AfterAll
+    fun tearDownMockk() {
+        unmockkObject(BiliHttpApi)
+    }
+
     @BeforeEach
     fun setUp() {
-        mockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
         authRepository = AuthRepository()
         channelRepository = ChannelRepository()
         repository = RecommendVideoRepository(authRepository, channelRepository)
@@ -45,7 +60,7 @@ class RecommendVideoRepositoryUnitTest {
 
     @AfterEach
     fun tearDown() {
-        unmockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
     }
 
     // ------------------------------------------------------------------

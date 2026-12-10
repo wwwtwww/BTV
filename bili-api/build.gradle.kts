@@ -43,6 +43,12 @@ dependencies {
 
 tasks.named<Test>("test") {
     useJUnitPlatform()
+    maxParallelForks =
+        providers
+            .gradleProperty("testParallelForks")
+            .map(String::toInt)
+            .orElse((Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1))
+            .get()
 }
 
 val integrationTest =

@@ -20,14 +20,18 @@ import dev.frost819.newbv.biliapi.http.entity.user.RelationType
 import dev.frost819.newbv.biliapi.http.entity.user.UserHonours
 import dev.frost819.newbv.biliapi.http.entity.user.UserInfoData
 import dev.frost819.newbv.biliapi.http.entity.user.Vip
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
 
 /**
  * [UserRepository] 的单元测试。
@@ -35,6 +39,7 @@ import org.junit.jupiter.api.Test
  * 通过 MockK 模拟 [BiliHttpApi] 单例，验证关注/取关/查询关注状态/获取用户信息等
  * 业务逻辑。不依赖真实网络。
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class UserRepositoryUnitTest {
     private lateinit var repository: UserRepository
     private lateinit var authRepository: AuthRepository
@@ -47,9 +52,19 @@ class UserRepositoryUnitTest {
         private const val SESSDATA = "test-sessdata"
     }
 
+    @BeforeAll
+    fun setUpMockk() {
+        mockkObject(BiliHttpApi)
+    }
+
+    @AfterAll
+    fun tearDownMockk() {
+        unmockkObject(BiliHttpApi)
+    }
+
     @BeforeEach
     fun setUp() {
-        mockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
         authRepository = AuthRepository()
         authRepository.biliJct = BILI_JCT
         authRepository.accessToken = ACCESS_TOKEN
@@ -60,7 +75,7 @@ class UserRepositoryUnitTest {
 
     @AfterEach
     fun tearDown() {
-        unmockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
     }
 
     // ------------------------------------------------------------------

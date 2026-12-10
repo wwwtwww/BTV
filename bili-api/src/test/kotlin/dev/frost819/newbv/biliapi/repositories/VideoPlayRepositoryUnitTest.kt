@@ -18,15 +18,19 @@ import dev.frost819.newbv.biliapi.http.entity.video.SegmentBase
 import dev.frost819.newbv.biliapi.http.entity.video.SupportFormat
 import dev.frost819.newbv.biliapi.http.entity.video.VideoMoreInfo
 import dev.frost819.newbv.biliapi.http.entity.video.VideoShot
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.assertThrows
 
 /**
@@ -36,6 +40,7 @@ import org.junit.jupiter.api.assertThrows
  * PGC 播放数据、字幕、心跳、弹幕蒙版、视频截图等功能。
  * gRPC 路径因 [ChannelRepository.defaultChannel] 为 null 而走 stub 为 null 的降级逻辑。
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class VideoPlayRepositoryUnitTest {
     private lateinit var repository: VideoPlayRepository
     private lateinit var authRepository: AuthRepository
@@ -49,9 +54,19 @@ class VideoPlayRepositoryUnitTest {
         private const val ACCESS_TOKEN = "test-access-token"
     }
 
+    @BeforeAll
+    fun setUpMockk() {
+        mockkObject(BiliHttpApi)
+    }
+
+    @AfterAll
+    fun tearDownMockk() {
+        unmockkObject(BiliHttpApi)
+    }
+
     @BeforeEach
     fun setUp() {
-        mockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
         authRepository = AuthRepository()
         authRepository.biliJct = BILI_JCT
         authRepository.accessToken = ACCESS_TOKEN
@@ -61,7 +76,7 @@ class VideoPlayRepositoryUnitTest {
 
     @AfterEach
     fun tearDown() {
-        unmockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
     }
 
     // ------------------------------------------------------------------

@@ -19,6 +19,7 @@ import dev.frost819.newbv.biliapi.http.entity.video.VideoMoreInfo
 import dev.frost819.newbv.biliapi.http.entity.video.VideoOwner
 import dev.frost819.newbv.biliapi.http.entity.video.VideoRights
 import dev.frost819.newbv.biliapi.http.entity.video.VideoStat
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -28,10 +29,13 @@ import io.mockk.unmockkObject
 import kotlinx.coroutines.test.runTest
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonNull
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
 
 /**
  * [VideoDetailRepository] 的单元测试。
@@ -39,6 +43,7 @@ import org.junit.jupiter.api.Test
  * 通过 MockK 模拟 [BiliHttpApi] 单例与子 Repository，
  * 验证 Web 路径下视频详情获取的参数传递与数据转换。
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class VideoDetailRepositoryUnitTest {
     private lateinit var repository: VideoDetailRepository
     private lateinit var authRepository: AuthRepository
@@ -52,9 +57,19 @@ class VideoDetailRepositoryUnitTest {
         private const val CID = 1051761130L
     }
 
+    @BeforeAll
+    fun setUpMockk() {
+        mockkObject(BiliHttpApi)
+    }
+
+    @AfterAll
+    fun tearDownMockk() {
+        unmockkObject(BiliHttpApi)
+    }
+
     @BeforeEach
     fun setUp() {
-        mockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
         authRepository = mockk()
         channelRepository = mockk()
         favoriteRepository = mockk()
@@ -72,7 +87,7 @@ class VideoDetailRepositoryUnitTest {
 
     @AfterEach
     fun tearDown() {
-        unmockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
     }
 
     @Test

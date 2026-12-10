@@ -1,9 +1,9 @@
 package dev.frost819.newbv.app.data
 
 import androidx.datastore.core.DataStore
-import androidx.datastore.preferences.core.PreferenceDataStoreFactory
 import androidx.datastore.preferences.core.Preferences
 import com.google.common.truth.Truth.assertThat
+import dev.frost819.newbv.app.testutil.InMemoryPreferencesDataStore
 import dev.frost819.newbv.biliapi.http.BiliHttpApi
 import dev.frost819.newbv.biliapi.http.entity.BiliResponse
 import dev.frost819.newbv.biliapi.http.entity.user.LevelInfo
@@ -13,23 +13,20 @@ import dev.frost819.newbv.biliapi.repositories.ChannelRepository
 import dev.frost819.newbv.data.datastore.Prefs
 import dev.frost819.newbv.data.db.dao.UserDao
 import dev.frost819.newbv.data.db.entity.UserEntity
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
 import io.mockk.mockk
 import io.mockk.mockkObject
-import kotlinx.coroutines.CoroutineScope
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.SupervisorJob
+import io.mockk.unmockkObject
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.AfterAll
-import org.junit.jupiter.api.AfterEach
 import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.TestInstance
-import java.io.File
 
 /**
  * [AccountRepositoryImpl] 的单元测试。
@@ -50,33 +47,28 @@ class AccountRepositoryImplTest {
         @JvmStatic
         @BeforeAll
         fun initPrefs() {
+            mockkObject(BiliHttpApi)
             Prefs.resetForTesting()
-            val scope = CoroutineScope(Dispatchers.Unconfined + SupervisorJob())
-            val file = File.createTempFile("test_account_repo", ".preferences_pb")
-            file.deleteOnExit()
-            testDataStore =
-                PreferenceDataStoreFactory.create(
-                    scope = scope,
-                    produceFile = { file },
-                )
+            testDataStore = InMemoryPreferencesDataStore()
             Prefs.init(testDataStore)
         }
 
         @JvmStatic
         @AfterAll
         fun cleanup() {
-            // Leave Prefs initialized to avoid async write exceptions
+            Prefs.resetForTesting()
+            unmockkObject(BiliHttpApi)
         }
     }
 
     @BeforeEach
     fun setUp() {
         runBlocking { Prefs.clear() }
+        clearMocks(BiliHttpApi)
 
         userDao = mockk(relaxed = true)
         authRepository = AuthRepository()
 
-        mockkObject(BiliHttpApi)
         val myInfoData = mockk<MyInfoData>(relaxed = true)
         every { myInfoData.name } returns "testuser"
         every { myInfoData.face } returns "http://example.com/avatar.png"
@@ -96,11 +88,6 @@ class AccountRepositoryImplTest {
         coEvery { BiliHttpApi.getUserSelfInfo() } returns mockResponse
 
         repository = AccountRepositoryImpl(userDao, authRepository, ChannelRepository())
-    }
-
-    @AfterEach
-    fun tearDown() {
-        io.mockk.unmockkAll()
     }
 
     @Test

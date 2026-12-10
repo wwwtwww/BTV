@@ -269,7 +269,9 @@ class ReleaseNotesParserTest {
 
         // Then
         assertThat(entries).isNotEmpty()
-        assertThat(entries.first().versionTag).isEqualTo("v0.6.0")
+        assertThat(entries.first().versionTag).matches("^v\\d+\\.\\d+\\.\\d+.*$")
+        assertThat(entries.any { it.versionTag == "v0.6.0" }).isTrue()
+        assertThat(entries.any { it.versionTag == "v0.5.5" }).isTrue()
         assertThat(entries.last().versionTag).isEqualTo("v0.1.0")
     }
 

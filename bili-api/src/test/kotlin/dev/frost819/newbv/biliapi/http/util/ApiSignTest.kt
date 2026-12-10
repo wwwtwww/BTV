@@ -9,6 +9,7 @@ import io.ktor.http.HttpMethod
 import io.ktor.http.Parameters
 import io.ktor.http.takeFrom
 import io.mockk.Runs
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.every
@@ -16,9 +17,12 @@ import io.mockk.just
 import io.mockk.mockkObject
 import io.mockk.unmockkAll
 import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
 
 /**
  * WBI 签名算法 [ApiSign] 相关函数的单元测试。
@@ -26,15 +30,26 @@ import org.junit.jupiter.api.Test
  * 通过反射调用私有函数 `getMixinKey` 和 `md5`，验证 WBI 签名核心逻辑的正确性。
  * 同时验证 `encAppPost`、`encAppGet`、`encWbi` 扩展函数的签名行为。
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ApiSignTest {
+    @BeforeAll
+    fun setUpMockk() {
+        mockkObject(BiliHttpApi)
+    }
+
+    @AfterAll
+    fun tearDownMockk() {
+        unmockkAll()
+    }
+
     @BeforeEach
     fun setUp() {
-        mockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
     }
 
     @AfterEach
     fun tearDown() {
-        unmockkAll()
+        clearMocks(BiliHttpApi)
     }
 
     // ------------------------------------------------------------------

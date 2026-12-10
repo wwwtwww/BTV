@@ -14,15 +14,19 @@ import dev.frost819.newbv.biliapi.http.entity.season.WebFollowingSeason
 import dev.frost819.newbv.biliapi.http.entity.video.Timeline
 import dev.frost819.newbv.biliapi.http.entity.video.TimelineAppData
 import dev.frost819.newbv.biliapi.http.entity.video.VideoStat
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
 
 /**
  * [SeasonRepository] 的单元测试。
@@ -30,13 +34,24 @@ import org.junit.jupiter.api.Test
  * 通过 MockK 模拟 [BiliHttpApi] 单例，验证放送时间表获取的
  * Web / App 路径参数传递与数据转换。不依赖真实网络。
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class SeasonRepositoryUnitTest {
     private lateinit var repository: SeasonRepository
     private lateinit var authRepository: AuthRepository
 
+    @BeforeAll
+    fun setUpMockk() {
+        mockkObject(BiliHttpApi)
+    }
+
+    @AfterAll
+    fun tearDownMockk() {
+        unmockkObject(BiliHttpApi)
+    }
+
     @BeforeEach
     fun setUp() {
-        mockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
         authRepository = AuthRepository()
         authRepository.mid = 12345L
         authRepository.accessToken = "test-access-token"
@@ -45,7 +60,7 @@ class SeasonRepositoryUnitTest {
 
     @AfterEach
     fun tearDown() {
-        unmockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
     }
 
     // ------------------------------------------------------------------

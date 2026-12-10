@@ -6,15 +6,19 @@ import dev.frost819.newbv.biliapi.http.BiliHttpApi
 import dev.frost819.newbv.biliapi.http.entity.BiliResponse
 import dev.frost819.newbv.biliapi.http.entity.toview.ToViewData
 import dev.frost819.newbv.biliapi.http.entity.toview.ToViewItem
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
 import org.junit.jupiter.api.assertThrows
 
 /**
@@ -24,6 +28,7 @@ import org.junit.jupiter.api.assertThrows
  * 参数传递、鉴权校验（requireCsrf / requireAccessToken）与成功/失败路径。
  * 不依赖真实网络。
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class ToViewRepositoryUnitTest {
     private lateinit var repository: ToViewRepository
     private lateinit var authRepository: AuthRepository
@@ -35,9 +40,19 @@ class ToViewRepositoryUnitTest {
         private const val ACCESS_TOKEN = "test-access-token"
     }
 
+    @BeforeAll
+    fun setUpMockk() {
+        mockkObject(BiliHttpApi)
+    }
+
+    @AfterAll
+    fun tearDownMockk() {
+        unmockkObject(BiliHttpApi)
+    }
+
     @BeforeEach
     fun setUp() {
-        mockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
         authRepository = AuthRepository()
         authRepository.biliJct = BILI_JCT
         authRepository.accessToken = ACCESS_TOKEN
@@ -46,7 +61,7 @@ class ToViewRepositoryUnitTest {
 
     @AfterEach
     fun tearDown() {
-        unmockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
     }
 
     // ------------------------------------------------------------------

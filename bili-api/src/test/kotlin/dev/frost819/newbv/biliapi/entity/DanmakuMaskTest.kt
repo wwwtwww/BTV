@@ -1,82 +1,88 @@
 package dev.frost819.newbv.biliapi.entity
 
+import com.google.common.truth.Truth.assertThat
 import dev.frost819.newbv.biliapi.entity.danmaku.DanmakuMask
 import dev.frost819.newbv.biliapi.entity.danmaku.DanmakuMaskType
 import dev.frost819.newbv.biliapi.entity.danmaku.DanmakuMobMaskFrame
 import dev.frost819.newbv.biliapi.entity.danmaku.DanmakuWebMaskFrame
+import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.io.TempDir
 import java.awt.image.BufferedImage
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.nio.file.Path
 import java.util.Base64
 import javax.imageio.ImageIO
 import kotlin.math.abs
-import kotlin.test.Test
 
 class DanmakuMaskTest {
     private val webMaskFile = Any::class::class.java.getResource("/35496788838_30_0.webmask")
     private val mobMaskFile = Any::class::class.java.getResource("/35496788838_30_0.mobmask")
-    private val webMaskOutputDir = File(System.getProperty("java.io.tmpdir"), "danmaku-web-mask")
-    private val mobMaskOutputDir = File(System.getProperty("java.io.tmpdir"), "danmaku-mob-mask")
 
     @Test
     fun `parse web mask file`() {
-        val maskFile = webMaskFile!!
+        val maskFile = requireNotNull(webMaskFile)
         val binary = File(maskFile.toURI()).readBytes()
         val mask = DanmakuMask.fromBinary(binary, DanmakuMaskType.WebMask)
-        println(mask)
+        assertThat(mask.segments).isNotEmpty()
+        assertThat(mask.segments.first().frames).isNotEmpty()
     }
 
     @Test
-    fun `parse web mask file and output`() {
-        val maskFile = webMaskFile!!
+    fun `parse web mask file and output`(
+        @TempDir outputDir: Path,
+    ) {
+        val maskFile = requireNotNull(webMaskFile)
         val binary = File(maskFile.toURI()).readBytes()
         val mask = DanmakuMask.fromBinary(binary, DanmakuMaskType.WebMask)
-        val outputDir = webMaskOutputDir
-        outputDir.mkdirs()
-        mask.segments.forEachIndexed { index, danmakuMaskSegment ->
-            val dir = File(outputDir, "$index")
-            dir.mkdir()
-            danmakuMaskSegment.frames.forEach { danmakuMaskFrame ->
-                File(dir, "${danmakuMaskFrame.range}.svg")
-                    .writeText((danmakuMaskFrame as DanmakuWebMaskFrame).svg)
-            }
+        val firstSegment = mask.segments.first()
+        val sampleFrames = firstSegment.frames.take(3)
+        assertThat(sampleFrames).isNotEmpty()
+
+        val dir = outputDir.resolve("0").toFile().apply { mkdirs() }
+        sampleFrames.forEach { danmakuMaskFrame ->
+            val outFile = File(dir, "${danmakuMaskFrame.range}.svg")
+            outFile.writeText((danmakuMaskFrame as DanmakuWebMaskFrame).svg)
+            assertThat(outFile.exists()).isTrue()
+            assertThat(outFile.readText()).contains("<svg")
         }
     }
 
     @Test
     fun `parse mob mask file`() {
-        val maskFile = mobMaskFile!!
+        val maskFile = requireNotNull(mobMaskFile)
         val binary = File(maskFile.toURI()).readBytes()
         val mask = DanmakuMask.fromBinary(binary, DanmakuMaskType.MobMask)
-        println(mask)
+        assertThat(mask.segments).isNotEmpty()
+        assertThat(mask.segments.first().frames).isNotEmpty()
     }
 
     @Test
-    fun `parse mob mask file and output svg`() {
+    fun `parse mob mask file and output svg`(
+        @TempDir outputDir: Path,
+    ) {
         // 1. 读取文件
-        val maskFile = mobMaskFile!!
+        val maskFile = requireNotNull(mobMaskFile)
         val binary = File(maskFile.toURI()).readBytes()
 
         // 2. 解析 Mask
         val mask = DanmakuMask.fromBinary(binary, DanmakuMaskType.MobMask)
+        val firstSegment = mask.segments.first()
+        val sampleFrames = firstSegment.frames.filterIsInstance<DanmakuMobMaskFrame>().take(3)
+        assertThat(sampleFrames).isNotEmpty()
 
-        // 3. 准备输出目录
-        val outputDir = mobMaskOutputDir
-        outputDir.mkdirs()
+        // 3. 准备输出目录（采样前 3 帧验证 SVG + Base64 PNG 转换，避免全量数千帧渲染耗时）
+        val dir = outputDir.resolve("0").toFile().apply { mkdirs() }
 
-        mask.segments.forEachIndexed { index, danmakuMaskSegment ->
-            val dir = File(outputDir, "$index")
-            dir.mkdir()
+        sampleFrames.forEach { frame ->
+            // 4. 调用转换函数生成 SVG 内容
+            val svgContent = convertRawToSvg(frame.width, frame.height, frame.image)
 
-            danmakuMaskSegment.frames.forEach { frame ->
-                if (frame is DanmakuMobMaskFrame) {
-                    // 4. 调用转换函数生成 SVG 内容
-                    val svgContent = convertRawToSvg(frame.width, frame.height, frame.image)
-
-                    // 5. 写入文件
-                    File(dir, "${frame.range}.svg").writeText(svgContent)
-                }
-            }
+            // 5. 写入并断言文件有效
+            val outFile = File(dir, "${frame.range}.svg")
+            outFile.writeText(svgContent)
+            assertThat(outFile.exists()).isTrue()
+            assertThat(svgContent).contains("data:image/png;base64,")
         }
     }
 

@@ -101,12 +101,18 @@ export http_proxy=http://127.0.0.1:7890
 # 构建
 ./gradlew assembleDebug
 
-# 运行所有单元测试
-./gradlew test
+# 仅运行受当前修改影响的单元测试（每轮改代码后推荐，避免全量跑 test 耗时）
+node scripts/run_changed_tests.mjs
 
-# 运行指定模块测试
+# 预览本次改动将触发哪些测试任务（不执行）
+node scripts/run_changed_tests.mjs --dry-run
+
+# 运行指定模块或指定测试类
 ./gradlew :bili-api:test
-./gradlew :app:testDebugUnitTest
+./gradlew :app:testDebugUnitTest --tests "dev.frost819.newbv.app.viewmodel.player.PlayerViewModelTest"
+
+# 运行所有单元测试（仅在发版前/手动全量回归时使用）
+./gradlew test
 
 # 运行插桩测试（需连接设备/模拟器）
 ./gradlew connectedAndroidTest
@@ -624,9 +630,11 @@ class SmallVideoCardTest {
 | `:app` ViewModel | ≥ 80% | 每个 ViewModel 的状态流转 |
 | `:app` UI | ≥ 60% | 关键交互（点击/长按/导航） |
 
-#### 5.5.3 CI 门禁
+#### 5.5.3 CI 门禁与增量测试策略
 
-- PR 合并前必须通过 `./gradlew test` + `ktlintCheck`
+- **本地开发增量验证**：每轮修改代码后**只执行受修改代码影响的测试**（优先使用 `node scripts/run_changed_tests.mjs`，或用 `./gradlew :<module>:testDebugUnitTest --tests "<TestClass>"` 精确指定），不再每轮默认执行全量 `./gradlew test`。
+- **GitHub Actions 增量测试**：`.github/workflows/build-apk.yml` 默认通过 `node scripts/run_changed_tests.mjs --base "$BASE_REF" --include-android-test-compile` 仅执行本次提交改动影响的单元测试与对应模块的 `compileDebugAndroidTestKotlin`；仅在手动触发工作流并勾选 `run_all_tests` 时才运行全量 `./gradlew test`。
+- 变更模块在提交前必须通过对应模块 `ktlintCheck`
 - 覆盖率低于目标时 PR 标记警告（不强制阻断，但需说明原因）
 - 插桩测试在 CI 上用模拟器运行（可选，本地开发必须跑）
 

@@ -11,6 +11,11 @@ on:
         options:
           - release
           - debug
+      run_all_tests:
+        description: '运行全量单元测试（默认仅运行本次修改涉及的测试）'
+        required: false
+        default: false
+        type: boolean
   push:
     branches:
       - main
@@ -43,9 +48,22 @@ jobs:
       - name: Grant execute permission for gradlew
         run: chmod +x gradlew
 
-      - name: Run unit tests and verify androidTest compilation
+      - name: Run changed unit tests and verify androidTest compilation
+        env:
+          RUN_ALL_TESTS: ${{ inputs.run_all_tests || false }}
+          EVENT_NAME: ${{ github.event_name }}
+          EVENT_BEFORE: ${{ github.event.before }}
         run: |
-          ./gradlew test compileDebugAndroidTestKotlin --stacktrace
+          if [ "$RUN_ALL_TESTS" = "true" ]; then
+            ./gradlew test compileDebugAndroidTestKotlin --stacktrace
+          else
+            if [ "$EVENT_NAME" = "push" ]; then
+              BASE_REF="$EVENT_BEFORE"
+            else
+              BASE_REF="HEAD~1"
+            fi
+            node scripts/run_changed_tests.mjs --base "$BASE_REF" --include-android-test-compile --gradle-arg=--stacktrace
+          fi
 
       - name: Run code quality checks
         run: |

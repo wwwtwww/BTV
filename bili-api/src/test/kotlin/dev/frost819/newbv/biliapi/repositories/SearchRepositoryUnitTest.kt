@@ -8,15 +8,19 @@ import dev.frost819.newbv.biliapi.http.entity.BiliResponse
 import dev.frost819.newbv.biliapi.http.entity.search.KeywordSuggest
 import dev.frost819.newbv.biliapi.http.entity.search.SearchTendingData
 import dev.frost819.newbv.biliapi.http.entity.search.WebSearchSquareData
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coVerify
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
 
 /**
  * [SearchRepository] 的单元测试。
@@ -24,6 +28,7 @@ import org.junit.jupiter.api.Test
  * 通过 MockK 模拟 [BiliHttpApi] 单例，验证热搜词获取与搜索建议的
  * Web / App 路径参数传递与数据转换。不依赖真实网络。
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class SearchRepositoryUnitTest {
     private lateinit var repository: SearchRepository
     private lateinit var authRepository: AuthRepository
@@ -34,9 +39,19 @@ class SearchRepositoryUnitTest {
         private const val KEYWORD = "test-keyword"
     }
 
+    @BeforeAll
+    fun setUpMockk() {
+        mockkObject(BiliHttpApi)
+    }
+
+    @AfterAll
+    fun tearDownMockk() {
+        unmockkObject(BiliHttpApi)
+    }
+
     @BeforeEach
     fun setUp() {
-        mockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
         authRepository = AuthRepository()
         authRepository.buvid = BUVID
         channelRepository = ChannelRepository()
@@ -45,7 +60,7 @@ class SearchRepositoryUnitTest {
 
     @AfterEach
     fun tearDown() {
-        unmockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
     }
 
     // ------------------------------------------------------------------

@@ -10,16 +10,20 @@ import dev.frost819.newbv.biliapi.http.entity.user.favorite.FavoriteFolderInfoLi
 import dev.frost819.newbv.biliapi.http.entity.user.favorite.FavoriteItem
 import dev.frost819.newbv.biliapi.http.entity.user.favorite.Upper
 import dev.frost819.newbv.biliapi.http.entity.user.favorite.UserFavoriteFoldersData
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.coJustRun
 import io.mockk.coVerify
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import kotlinx.coroutines.test.runTest
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Disabled
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
 
 /**
  * [FavoriteRepository] 的单元测试。
@@ -28,6 +32,7 @@ import org.junit.jupiter.api.Test
  * 收藏夹元数据列表获取与收藏夹内容获取的参数传递与数据转换。
  * 不依赖真实网络。
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class FavoriteRepositoryUnitTest {
     private lateinit var repository: FavoriteRepository
     private lateinit var authRepository: AuthRepository
@@ -41,9 +46,19 @@ class FavoriteRepositoryUnitTest {
         private const val VIDEO_TYPE_VALUE = 2
     }
 
+    @BeforeAll
+    fun setUpMockk() {
+        mockkObject(BiliHttpApi)
+    }
+
+    @AfterAll
+    fun tearDownMockk() {
+        unmockkObject(BiliHttpApi)
+    }
+
     @BeforeEach
     fun setUp() {
-        mockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
         authRepository = AuthRepository()
         authRepository.biliJct = BILI_JCT
         authRepository.accessToken = ACCESS_TOKEN
@@ -52,7 +67,7 @@ class FavoriteRepositoryUnitTest {
 
     @AfterEach
     fun tearDown() {
-        unmockkObject(BiliHttpApi)
+        clearMocks(BiliHttpApi)
     }
 
     // ------------------------------------------------------------------

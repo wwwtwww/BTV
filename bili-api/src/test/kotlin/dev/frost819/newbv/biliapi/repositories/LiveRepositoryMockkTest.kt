@@ -21,13 +21,17 @@ import dev.frost819.newbv.biliapi.http.entity.live.RoomInitData
 import dev.frost819.newbv.biliapi.http.entity.live.RoomPlayInfoV2Data
 import dev.frost819.newbv.biliapi.http.entity.live.SimpleDurl
 import dev.frost819.newbv.biliapi.http.entity.live.SimplePlayUrlData
+import io.mockk.clearMocks
 import io.mockk.coEvery
 import io.mockk.mockkObject
 import io.mockk.unmockkObject
 import kotlinx.coroutines.runBlocking
+import org.junit.jupiter.api.AfterAll
 import org.junit.jupiter.api.AfterEach
+import org.junit.jupiter.api.BeforeAll
 import org.junit.jupiter.api.BeforeEach
 import org.junit.jupiter.api.Test
+import org.junit.jupiter.api.TestInstance
 
 /**
  * [LiveRepository] 的单元测试。
@@ -36,17 +40,28 @@ import org.junit.jupiter.api.Test
  * 房间信息、流地址、画质列表的调用逻辑与 fallback 策略。
  * 不依赖真实网络。
  */
+@TestInstance(TestInstance.Lifecycle.PER_CLASS)
 class LiveRepositoryUnitTest {
     private val repository = LiveRepository()
 
+    @BeforeAll
+    fun setUpMockk() {
+        mockkObject(BiliLiveHttpApi)
+    }
+
+    @AfterAll
+    fun tearDownMockk() {
+        unmockkObject(BiliLiveHttpApi)
+    }
+
     @BeforeEach
     fun setUp() {
-        mockkObject(BiliLiveHttpApi)
+        clearMocks(BiliLiveHttpApi)
     }
 
     @AfterEach
     fun tearDown() {
-        unmockkObject(BiliLiveHttpApi)
+        clearMocks(BiliLiveHttpApi)
     }
 
     @Test

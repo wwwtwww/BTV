@@ -1,4 +1,6 @@
 // Top-level build file where you can add configuration options common to all sub-projects/modules.
+import org.gradle.api.tasks.testing.Test
+import org.gradle.testing.jacoco.plugins.JacocoTaskExtension
 plugins {
     alias(libs.plugins.android.application) apply false
     alias(libs.plugins.android.library) apply false
@@ -27,6 +29,21 @@ subprojects {
     apply(plugin = "org.jlleitschuh.gradle.ktlint")
     apply(plugin = "io.gitlab.arturbosch.detekt")
     apply(plugin = "jacoco")
+
+    // JaCoCo instrumentation is expensive for routine unit tests. Enable it only
+    // for coverage tasks or when explicitly requested with -Pcoverage=true.
+    tasks.withType<Test>().configureEach {
+        systemProperty("junit.jupiter.execution.timeout.default", "30 s")
+        val coverageTaskRequested =
+            gradle.startParameter.taskNames.any { taskName ->
+                taskName.contains("jacoco", ignoreCase = true)
+            }
+        extensions.configure<JacocoTaskExtension> {
+            isEnabled =
+                providers.gradleProperty("coverage").map(String::toBoolean).orElse(false).get() ||
+                    coverageTaskRequested
+        }
+    }
 
     // detekt 配置：使用根目录的 config/detekt.yml
     tasks.withType<io.gitlab.arturbosch.detekt.Detekt>().configureEach {

@@ -295,8 +295,15 @@ dependencies {
 tasks.withType<Test> {
     useJUnitPlatform()
     maxHeapSize = "2048m"
-    forkEvery = 50L
-    maxParallelForks = (Runtime.getRuntime().availableProcessors() / 2).coerceAtLeast(1)
+    // MockK/Compose/Hilt have a high JVM startup cost. Reuse one executor by
+    // default; an explicit -PtestParallelForks can opt into extra processes.
+    forkEvery = 0L
+    maxParallelForks =
+        providers
+            .gradleProperty("testParallelForks")
+            .map(String::toInt)
+            .orElse(1)
+            .get()
     jvmArgs(
         "-XX:+EnableDynamicAgentLoading",
         "--add-opens=java.base/java.lang=ALL-UNNAMED",
