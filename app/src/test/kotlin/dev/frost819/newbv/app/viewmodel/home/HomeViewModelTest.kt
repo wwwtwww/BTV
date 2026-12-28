@@ -27,6 +27,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import kotlinx.coroutines.test.StandardTestDispatcher
 import kotlinx.coroutines.test.advanceTimeBy
@@ -410,44 +411,34 @@ class HomeViewModelTest {
     @Test
     fun `loadRecommend on error sets loading false and error true`() =
         runTest(testDispatcher) {
-            viewModel = createViewModel()
-            advanceUntilIdle()
-
             coEvery { recommendRepo.getRecommendVideos(any(), any()) } throws RuntimeException("Network error")
-
-            viewModel.refreshRecommend()
+            viewModel = createViewModel()
             advanceUntilIdle()
 
             val state = viewModel.uiState.value
             assertThat(state.recommendLoading).isFalse()
+            assertThat(state.recommendRefreshing).isFalse()
             assertThat(state.recommendError).isTrue()
         }
 
     @Test
     fun `loadPopular on error sets loading false and error true`() =
         runTest(testDispatcher) {
-            viewModel = createViewModel()
-            advanceUntilIdle()
-
             coEvery { recommendRepo.getPopularVideos(any(), any()) } throws RuntimeException("Network error")
-
-            viewModel.refreshPopular()
+            viewModel = createViewModel()
             advanceUntilIdle()
 
             val state = viewModel.uiState.value
             assertThat(state.popularLoading).isFalse()
+            assertThat(state.popularRefreshing).isFalse()
             assertThat(state.popularError).isTrue()
         }
 
     @Test
     fun `loadRecommend on timeout sets error true`() =
         runTest(testDispatcher) {
-            viewModel = createViewModel()
-            advanceUntilIdle()
-
             coEvery { recommendRepo.getRecommendVideos(any(), any()) } throws IOException("timeout")
-
-            viewModel.refreshRecommend()
+            viewModel = createViewModel()
             advanceUntilIdle()
 
             val state = viewModel.uiState.value
@@ -458,12 +449,8 @@ class HomeViewModelTest {
     @Test
     fun `loadPopular on timeout sets error true`() =
         runTest(testDispatcher) {
-            viewModel = createViewModel()
-            advanceUntilIdle()
-
             coEvery { recommendRepo.getPopularVideos(any(), any()) } throws IOException("timeout")
-
-            viewModel.refreshPopular()
+            viewModel = createViewModel()
             advanceUntilIdle()
 
             val state = viewModel.uiState.value
@@ -474,11 +461,8 @@ class HomeViewModelTest {
     @Test
     fun `refreshRecommend clears error`() =
         runTest(testDispatcher) {
-            viewModel = createViewModel()
-            advanceUntilIdle()
-
             coEvery { recommendRepo.getRecommendVideos(any(), any()) } throws RuntimeException("error")
-            viewModel.refreshRecommend()
+            viewModel = createViewModel()
             advanceUntilIdle()
             assertThat(viewModel.uiState.value.recommendError).isTrue()
 
@@ -492,6 +476,151 @@ class HomeViewModelTest {
 
             assertThat(viewModel.uiState.value.recommendError).isFalse()
             assertThat(viewModel.uiState.value.recommendItems).isNotEmpty()
+        }
+
+    @Test
+    fun `refreshRecommend keeps old items and emits toast on failure`() =
+        runTest(testDispatcher) {
+            viewModel = createViewModel()
+            advanceUntilIdle()
+            val originalItems = viewModel.uiState.value.recommendItems
+            assertThat(originalItems).isNotEmpty()
+
+            val toasts = mutableListOf<String>()
+            val collector = launch { viewModel.toastEvents.collect { toasts.add(it) } }
+            runCurrent()
+
+            coEvery { recommendRepo.getRecommendVideos(any(), any()) } throws RuntimeException("boom")
+            viewModel.refreshRecommend()
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertThat(state.recommendItems).isEqualTo(originalItems)
+            assertThat(state.recommendError).isFalse()
+            assertThat(state.recommendRefreshing).isFalse()
+            assertThat(toasts).containsExactly("推荐刷新失败，请稍后重试")
+            collector.cancel()
+        }
+
+    @Test
+    fun `refreshRecommend advances cursor forward and increments refreshVersion`() =
+        runTest(testDispatcher) {
+            val page1 = RecommendPage(nextWebIdx = 1)
+            val page2 = RecommendPage(nextWebIdx = 2)
+            val page3 = RecommendPage(nextWebIdx = 3)
+            coEvery { recommendRepo.getRecommendVideos(page1, any()) } returns
+                RecommendData(items = (1..24).map { fakeUgcItem(it.toLong()) }, nextPage = page2)
+            coEvery { recommendRepo.getRecommendVideos(page2, any()) } returns
+                RecommendData(items = listOf(fakeUgcItem(101), fakeUgcItem(102)), nextPage = page3)
+
+            viewModel = createViewModel()
+            advanceUntilIdle()
+            assertThat(viewModel.uiState.value.recommendRefreshVersion).isEqualTo(0)
+
+            viewModel.refreshRecommend()
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertThat(state.recommendItems.map { it.aid }).containsExactly(101L, 102L).inOrder()
+            assertThat(state.recommendRefreshVersion).isEqualTo(1)
+            coVerify(exactly = 1) { recommendRepo.getRecommendVideos(page2, any()) }
+        }
+
+    @Test
+    fun `refreshRecommend wraps around to page 1 on empty page`() =
+        runTest(testDispatcher) {
+            val page1 = RecommendPage(nextWebIdx = 1)
+            val page2 = RecommendPage(nextWebIdx = 2)
+            coEvery { recommendRepo.getRecommendVideos(page1, any()) } returns
+                RecommendData(items = (1..24).map { fakeUgcItem(it.toLong()) }, nextPage = page2)
+            coEvery { recommendRepo.getRecommendVideos(page2, any()) } returns
+                RecommendData(items = emptyList(), nextPage = page2, hasMore = true)
+
+            viewModel = createViewModel()
+            advanceUntilIdle()
+
+            coEvery { recommendRepo.getRecommendVideos(page1, any()) } returns
+                RecommendData(items = listOf(fakeUgcItem(501)), nextPage = page2)
+
+            viewModel.refreshRecommend()
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertThat(state.recommendItems.map { it.aid }).containsExactly(501L)
+            assertThat(state.recommendRefreshVersion).isEqualTo(1)
+        }
+
+    @Test
+    fun `refreshPopular advances cursor forward and wraps around when noMore`() =
+        runTest(testDispatcher) {
+            val page1 = PopularVideoPage(nextWebPageNumber = 1)
+            val page2 = PopularVideoPage(nextWebPageNumber = 2)
+            coEvery { recommendRepo.getPopularVideos(page1, any()) } returns
+                PopularVideoData(list = listOf(fakeUgcItem(1)), nextPage = page2, noMore = false)
+            coEvery { recommendRepo.getPopularVideos(page2, any()) } returns
+                PopularVideoData(list = listOf(fakeUgcItem(2)), nextPage = page2, noMore = true)
+
+            viewModel = createViewModel()
+            advanceUntilIdle()
+
+            viewModel.refreshPopular()
+            advanceUntilIdle()
+            assertThat(viewModel.uiState.value.popularItems.map { it.aid }).containsExactly(2L)
+            assertThat(viewModel.uiState.value.popularRefreshVersion).isEqualTo(1)
+
+            coEvery { recommendRepo.getPopularVideos(page1, any()) } returns
+                PopularVideoData(list = listOf(fakeUgcItem(3)), nextPage = page2, noMore = false)
+            viewModel.refreshPopular()
+            advanceUntilIdle()
+            assertThat(viewModel.uiState.value.popularItems.map { it.aid }).containsExactly(3L)
+            assertThat(viewModel.uiState.value.popularRefreshVersion).isEqualTo(2)
+        }
+
+    @Test
+    fun `refreshDynamic advances cursor forward and wraps around when hasMore is false`() =
+        runTest(testDispatcher) {
+            coEvery { userRepo.getDynamicVideos(1, "", "", any()) } returns
+                DynamicVideoData(
+                    videos = listOf(fakeDynamicVideo(10)),
+                    hasMore = true,
+                    historyOffset = "o1",
+                    updateBaseline = "b1",
+                )
+            coEvery { userRepo.getDynamicVideos(2, "o1", "b1", any()) } returns
+                DynamicVideoData(
+                    videos = listOf(fakeDynamicVideo(20)),
+                    hasMore = false,
+                    historyOffset = "o2",
+                    updateBaseline = "b2",
+                )
+
+            viewModel = createViewModel()
+            advanceUntilIdle()
+            viewModel.updateLoginState(true)
+            advanceUntilIdle()
+
+            assertThat(viewModel.uiState.value.dynamicItems.map { it.aid }).containsExactly(10L)
+            assertThat(viewModel.uiState.value.dynamicRefreshVersion).isEqualTo(0)
+
+            viewModel.refreshDynamic()
+            advanceUntilIdle()
+            assertThat(viewModel.uiState.value.dynamicItems.map { it.aid }).containsExactly(20L)
+            assertThat(viewModel.uiState.value.dynamicHasMore).isFalse()
+            assertThat(viewModel.uiState.value.dynamicRefreshVersion).isEqualTo(1)
+            coVerify(exactly = 1) { userRepo.getDynamicVideos(2, "o1", "b1", any()) }
+
+            coEvery { userRepo.getDynamicVideos(1, "", "", any()) } returns
+                DynamicVideoData(
+                    videos = listOf(fakeDynamicVideo(30)),
+                    hasMore = true,
+                    historyOffset = "o3",
+                    updateBaseline = "b3",
+                )
+            viewModel.refreshDynamic()
+            advanceUntilIdle()
+            assertThat(viewModel.uiState.value.dynamicItems.map { it.aid }).containsExactly(30L)
+            assertThat(viewModel.uiState.value.dynamicRefreshVersion).isEqualTo(2)
+            coVerify(exactly = 2) { userRepo.getDynamicVideos(1, "", "", any()) }
         }
 
     @Test
@@ -893,11 +1022,8 @@ class HomeViewModelTest {
     @Test
     fun `refreshPopular clears error`() =
         runTest(testDispatcher) {
-            viewModel = createViewModel()
-            advanceUntilIdle()
-
             coEvery { recommendRepo.getPopularVideos(any(), any()) } throws RuntimeException("error")
-            viewModel.refreshPopular()
+            viewModel = createViewModel()
             advanceUntilIdle()
             assertThat(viewModel.uiState.value.popularError).isTrue()
 

@@ -86,6 +86,7 @@ internal fun logShelfDeduplicationIfNeeded(
  * @param onSeeAllClick 查看全部回调（点击切换至对应单分类瀑布流）。
  * @param onLoadMore 滑动到末端时预加载回调。
  * @param hasMore 是否仍有更多数据可加载。
+ * @param refreshVersion 刷新版本号；递增时自动滚动回行首。
  * @param focusSaver 焦点记忆器。
  */
 @Composable
@@ -102,6 +103,7 @@ fun HomeShelfRow(
     onSeeAllClick: (() -> Unit)? = null,
     onLoadMore: (() -> Unit)? = null,
     hasMore: Boolean = true,
+    refreshVersion: Int = 0,
     focusSaver: FocusSaver? = null,
 ) {
     if (items.isEmpty()) return
@@ -140,9 +142,15 @@ fun HomeShelfRow(
         }
         val listState = rememberLazyListState()
 
+        LaunchedEffect(refreshVersion) {
+            if (refreshVersion > 0) {
+                listState.scrollToItem(0)
+            }
+        }
+
         // 行级滑动预加载监听：滑动到距离末尾 4 项时自动触发，记录已触发的列表长度避免重组/重入重复请求
         if (onLoadMore != null) {
-            var lastTriggeredSize by remember { mutableIntStateOf(0) }
+            var lastTriggeredSize by remember(refreshVersion) { mutableIntStateOf(0) }
             LaunchedEffect(listState, distinctItems.size) {
                 snapshotFlow {
                     val lastVisible =

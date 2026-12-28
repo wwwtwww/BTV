@@ -19,6 +19,15 @@ on:
   push:
     branches:
       - main
+      - 'feat/**'
+      - 'fix/**'
+    paths-ignore:
+      - '**.md'
+      - 'docs/**'
+      - '.github/ISSUE_TEMPLATE/**'
+  pull_request:
+    branches:
+      - main
     paths-ignore:
       - '**.md'
       - 'docs/**'

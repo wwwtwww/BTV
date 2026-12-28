@@ -6,12 +6,13 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,6 +67,14 @@ fun DynamicsScreen(
 
     val gridState = rememberLazyGridState()
     val watchLaterViewModel: WatchLaterViewModel = hiltViewModel()
+    val distinctItems = remember(state.dynamicItems) { state.dynamicItems.distinctBy { it.aid } }
+    val currentItemCount by rememberUpdatedState(distinctItems.size)
+
+    LaunchedEffect(state.dynamicRefreshVersion) {
+        if (state.dynamicRefreshVersion > 0) {
+            gridState.scrollToItem(0)
+        }
+    }
 
     LaunchedEffect(gridState) {
         snapshotFlow {
@@ -74,7 +83,7 @@ fun DynamicsScreen(
                 ?.index
         }.distinctUntilChanged()
             .filter { index ->
-                index != null && index >= state.dynamicItems.size - 20
+                index != null && index >= currentItemCount - 20
             }.collect {
                 viewModel.loadDynamic()
             }
@@ -88,10 +97,10 @@ fun DynamicsScreen(
         horizontalArrangement = Arrangement.spacedBy(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        itemsIndexed(
-            items = state.dynamicItems,
-            key = { index, _ -> index },
-        ) { index, item ->
+        items(
+            items = distinctItems,
+            key = { item -> item.aid },
+        ) { item ->
             val cardData =
                 remember(item) {
                     VideoCardData(
