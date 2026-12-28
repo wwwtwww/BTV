@@ -215,17 +215,18 @@ object GithubApi {
         expectedSize: Long? = null,
         onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
         candidateUrls: List<String> = buildDownloadCandidateUrls(downloadUrl),
-        downloader: suspend (
-            url: String,
-            targetFile: File,
-            onProgress: (Long, Long) -> Unit,
-        ) -> Unit = ::downloadSingleCandidate,
+        downloader: suspend (String, File, (Long, Long) -> Unit) -> Unit = ::downloadSingleCandidate,
     ) {
         if (candidateUrls.isEmpty()) {
             throw IOException("无可用下载地址")
         }
         file.parentFile?.let { parent ->
             if (!parent.exists()) parent.mkdirs()
+        }
+
+        val normalizedOnProgress: (Long, Long) -> Unit = { downloaded, total ->
+            val effectiveTotal = if (total > 0L) total else (expectedSize ?: 0L)
+            onProgress(downloaded, effectiveTotal)
         }
 
         val errors = mutableListOf<String>()
@@ -235,12 +236,12 @@ object GithubApi {
             val host = extractHost(candidateUrl)
             val partFile = File(file.parentFile, "${file.name}.part")
             if (partFile.exists()) partFile.delete()
-            onProgress(0L, expectedSize ?: 0L)
+            normalizedOnProgress(0L, expectedSize ?: 0L)
 
             val attempt =
                 try {
                     runSuspendCatching {
-                        downloader(candidateUrl, partFile, onProgress)
+                        downloader(candidateUrl, partFile, normalizedOnProgress)
                         validateDownloadedApk(partFile, expectedSize)
                         promotePartFile(partFile, file)
                     }
@@ -255,7 +256,11 @@ object GithubApi {
             }
 
             val error = attempt.exceptionOrNull()
-            logger.warn(error) { "Update download attempt failed for $host" }
+            if (error != null) {
+                logger.warn(error) { "Update download attempt failed for $host" }
+            } else {
+                logger.warn { "Update download attempt failed for $host" }
+            }
             val detail = error?.message?.takeIf { it.isNotBlank() } ?: error?.javaClass?.simpleName ?: "未知错误"
             errors.add("$host: $detail")
             lastError = error
@@ -292,10 +297,15 @@ object GithubApi {
     ) {
         if (targetFile.exists()) targetFile.delete()
         if (partFile.renameTo(targetFile)) return
-        partFile.inputStream().use { input ->
-            targetFile.outputStream().use { output ->
-                input.copyTo(output)
+        try {
+            partFile.inputStream().use { input ->
+                targetFile.outputStream().use { output ->
+                    input.copyTo(output)
+                }
             }
+        } catch (error: Throwable) {
+            if (targetFile.exists()) targetFile.delete()
+            throw error
         }
         partFile.delete()
     }

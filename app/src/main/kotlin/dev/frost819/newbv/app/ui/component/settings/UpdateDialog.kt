@@ -495,14 +495,21 @@ fun UpdateDialog(
                             if (!tempDir.exists()) tempDir.mkdirs()
 
                             tempDir.listFiles()?.forEach { oldFile ->
-                                if (oldFile.name != tempFilename && oldFile.name.endsWith(".apk")) {
+                                val isStalePackage =
+                                    oldFile.name.endsWith(".apk") || oldFile.name.endsWith(".part")
+                                if (oldFile.name != tempFilename && isStalePackage) {
                                     oldFile.delete()
                                 }
                             }
 
                             val tempFile = File(tempDir, tempFilename)
                             val expectedSize = apkAsset.size.toLong()
-                            if (!tempFile.exists() || tempFile.length() <= 0L || tempFile.length() != expectedSize) {
+                            val hasValidCachedApk =
+                                expectedSize > 0L &&
+                                    runCatching {
+                                        GithubApi.validateDownloadedApk(tempFile, expectedSize)
+                                    }.isSuccess
+                            if (!hasValidCachedApk) {
                                 if (tempFile.exists()) tempFile.delete()
 
                                 GithubApi.downloadUpdate(
@@ -512,7 +519,12 @@ fun UpdateDialog(
                                 ) { downloaded: Long, total: Long ->
                                     bytesSentTotal = downloaded
                                     contentLength = total
-                                    targetProgress = if (total > 0) downloaded.toFloat() / total else 0f
+                                    targetProgress =
+                                        if (total > 0L) {
+                                            (downloaded.toFloat() / total).coerceIn(0f, 1f)
+                                        } else {
+                                            0f
+                                        }
                                 }
                             } else {
                                 bytesSentTotal = expectedSize
