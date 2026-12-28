@@ -565,15 +565,17 @@ class HomeViewModelTest {
 
             viewModel.refreshPopular()
             advanceUntilIdle()
-            assertThat(viewModel.uiState.value.popularItems.map { it.aid }).containsExactly(2L)
-            assertThat(viewModel.uiState.value.popularRefreshVersion).isEqualTo(1)
+            val afterFirstRefresh = viewModel.uiState.value
+            assertThat(afterFirstRefresh.popularItems.map { it.aid }).containsExactly(2L)
+            assertThat(afterFirstRefresh.popularRefreshVersion).isEqualTo(1)
 
             coEvery { recommendRepo.getPopularVideos(page1, any()) } returns
                 PopularVideoData(list = listOf(fakeUgcItem(3)), nextPage = page2, noMore = false)
             viewModel.refreshPopular()
             advanceUntilIdle()
-            assertThat(viewModel.uiState.value.popularItems.map { it.aid }).containsExactly(3L)
-            assertThat(viewModel.uiState.value.popularRefreshVersion).isEqualTo(2)
+            val afterWrapRefresh = viewModel.uiState.value
+            assertThat(afterWrapRefresh.popularItems.map { it.aid }).containsExactly(3L)
+            assertThat(afterWrapRefresh.popularRefreshVersion).isEqualTo(2)
         }
 
     @Test
@@ -599,14 +601,16 @@ class HomeViewModelTest {
             viewModel.updateLoginState(true)
             advanceUntilIdle()
 
-            assertThat(viewModel.uiState.value.dynamicItems.map { it.aid }).containsExactly(10L)
-            assertThat(viewModel.uiState.value.dynamicRefreshVersion).isEqualTo(0)
+            val initialState = viewModel.uiState.value
+            assertThat(initialState.dynamicItems.map { it.aid }).containsExactly(10L)
+            assertThat(initialState.dynamicRefreshVersion).isEqualTo(0)
 
             viewModel.refreshDynamic()
             advanceUntilIdle()
-            assertThat(viewModel.uiState.value.dynamicItems.map { it.aid }).containsExactly(20L)
-            assertThat(viewModel.uiState.value.dynamicHasMore).isFalse()
-            assertThat(viewModel.uiState.value.dynamicRefreshVersion).isEqualTo(1)
+            val afterFirstRefresh = viewModel.uiState.value
+            assertThat(afterFirstRefresh.dynamicItems.map { it.aid }).containsExactly(20L)
+            assertThat(afterFirstRefresh.dynamicHasMore).isFalse()
+            assertThat(afterFirstRefresh.dynamicRefreshVersion).isEqualTo(1)
             coVerify(exactly = 1) { userRepo.getDynamicVideos(2, "o1", "b1", any()) }
 
             coEvery { userRepo.getDynamicVideos(1, "", "", any()) } returns
@@ -618,8 +622,9 @@ class HomeViewModelTest {
                 )
             viewModel.refreshDynamic()
             advanceUntilIdle()
-            assertThat(viewModel.uiState.value.dynamicItems.map { it.aid }).containsExactly(30L)
-            assertThat(viewModel.uiState.value.dynamicRefreshVersion).isEqualTo(2)
+            val afterWrapRefresh = viewModel.uiState.value
+            assertThat(afterWrapRefresh.dynamicItems.map { it.aid }).containsExactly(30L)
+            assertThat(afterWrapRefresh.dynamicRefreshVersion).isEqualTo(2)
             coVerify(exactly = 2) { userRepo.getDynamicVideos(1, "", "", any()) }
         }
 
