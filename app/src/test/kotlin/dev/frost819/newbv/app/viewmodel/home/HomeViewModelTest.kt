@@ -629,6 +629,221 @@ class HomeViewModelTest {
         }
 
     @Test
+    fun `refreshRecommend wraps around immediately to page 1 when hasMore is false`() =
+        runTest(testDispatcher) {
+            val page1 = RecommendPage(nextWebIdx = 1)
+            val page2 = RecommendPage(nextWebIdx = 2)
+            coEvery { recommendRepo.getRecommendVideos(page1, any()) } returns
+                RecommendData(items = listOf(fakeUgcItem(1)), nextPage = page2, hasMore = false)
+
+            viewModel = createViewModel()
+            advanceUntilIdle()
+            assertThat(viewModel.uiState.value.recommendHasMore).isFalse()
+
+            coEvery { recommendRepo.getRecommendVideos(page1, any()) } returns
+                RecommendData(items = listOf(fakeUgcItem(701)), nextPage = page2, hasMore = true)
+            viewModel.refreshRecommend()
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertThat(state.recommendItems.map { it.aid }).containsExactly(701L)
+            assertThat(state.recommendHasMore).isTrue()
+            assertThat(state.recommendRefreshVersion).isEqualTo(1)
+            coVerify(exactly = 2) { recommendRepo.getRecommendVideos(page1, any()) }
+        }
+
+    @Test
+    fun `refreshPopular keeps old items and emits toast on failure`() =
+        runTest(testDispatcher) {
+            viewModel = createViewModel()
+            advanceUntilIdle()
+            val originalItems = viewModel.uiState.value.popularItems
+            assertThat(originalItems).isNotEmpty()
+
+            val toasts = mutableListOf<String>()
+            val collector = launch { viewModel.toastEvents.collect { toasts.add(it) } }
+            runCurrent()
+
+            coEvery { recommendRepo.getPopularVideos(any(), any()) } throws RuntimeException("boom")
+            viewModel.refreshPopular()
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertThat(state.popularItems).isEqualTo(originalItems)
+            assertThat(state.popularError).isFalse()
+            assertThat(state.popularRefreshing).isFalse()
+            assertThat(toasts).containsExactly("热门刷新失败，请稍后重试")
+            collector.cancel()
+        }
+
+    @Test
+    fun `refreshDynamic keeps old items and emits toast on failure`() =
+        runTest(testDispatcher) {
+            viewModel = createViewModel()
+            advanceUntilIdle()
+            viewModel.updateLoginState(true)
+            advanceUntilIdle()
+            val originalItems = viewModel.uiState.value.dynamicItems
+            assertThat(originalItems).isNotEmpty()
+
+            val toasts = mutableListOf<String>()
+            val collector = launch { viewModel.toastEvents.collect { toasts.add(it) } }
+            runCurrent()
+
+            coEvery { userRepo.getDynamicVideos(any(), any(), any(), any()) } throws RuntimeException("boom")
+            viewModel.refreshDynamic()
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertThat(state.dynamicItems).isEqualTo(originalItems)
+            assertThat(state.dynamicError).isFalse()
+            assertThat(state.dynamicRefreshing).isFalse()
+            assertThat(toasts).containsExactly("动态刷新失败，请稍后重试")
+            collector.cancel()
+        }
+
+    @Test
+    fun `refreshDynamic updates heroShowcase when active hero is from dynamics shelf`() =
+        runTest(testDispatcher) {
+            coEvery { userRepo.getDynamicVideos(1, "", "", any()) } returns
+                DynamicVideoData(
+                    videos = listOf(fakeDynamicVideo(10)),
+                    hasMore = true,
+                    historyOffset = "o1",
+                    updateBaseline = "b1",
+                )
+            coEvery { userRepo.getDynamicVideos(2, "o1", "b1", any()) } returns
+                DynamicVideoData(
+                    videos = listOf(fakeDynamicVideo(25)),
+                    hasMore = true,
+                    historyOffset = "o2",
+                    updateBaseline = "b2",
+                )
+
+            viewModel = createViewModel()
+            advanceUntilIdle()
+            viewModel.updateLoginState(true)
+            advanceUntilIdle()
+
+            viewModel.onHeroCandidateFocused(fakeCard(aid = 10L), shelfTitle = "关注动态")
+            advanceUntilIdle()
+            assertThat(currentHero()?.avid).isEqualTo(10L)
+            assertThat(currentHero()?.sourceShelfTitle).isEqualTo("关注动态")
+
+            viewModel.refreshDynamic()
+            advanceUntilIdle()
+            assertThat(currentHero()?.avid).isEqualTo(25L)
+            assertThat(currentHero()?.sourceShelfTitle).isEqualTo("关注动态")
+        }
+
+    @Test
+    fun `updateLoginState false cancels in-flight refreshDynamic and clears refreshing`() =
+        runTest(testDispatcher) {
+            coEvery { userRepo.getDynamicVideos(1, "", "", any()) } returns
+                DynamicVideoData(
+                    videos = listOf(fakeDynamicVideo(10)),
+                    hasMore = true,
+                    historyOffset = "o1",
+                    updateBaseline = "b1",
+                )
+            viewModel = createViewModel()
+            advanceUntilIdle()
+            viewModel.updateLoginState(true)
+            advanceUntilIdle()
+
+            coEvery { userRepo.getDynamicVideos(2, "o1", "b1", any()) } coAnswers {
+                kotlinx.coroutines.delay(1000)
+                DynamicVideoData(
+                    videos = listOf(fakeDynamicVideo(99)),
+                    hasMore = true,
+                    historyOffset = "o2",
+                    updateBaseline = "b2",
+                )
+            }
+
+            viewModel.refreshDynamic()
+            assertThat(viewModel.uiState.value.dynamicRefreshing).isTrue()
+
+            viewModel.updateLoginState(false)
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertThat(state.isLogin).isFalse()
+            assertThat(state.dynamicRefreshing).isFalse()
+            assertThat(state.dynamicLoading).isFalse()
+            assertThat(state.dynamicItems).isEmpty()
+        }
+
+    @Test
+    fun `onUserSwitched resets cursors clears lists and reloads from page 1`() =
+        runTest(testDispatcher) {
+            val accountFlow = MutableStateFlow(AccountUiState(isLogin = true, uid = 100L))
+            every { accountRepo.uiState } returns accountFlow
+
+            val rcmdPage1 = RecommendPage(nextWebIdx = 1)
+            val rcmdPage2 = RecommendPage(nextWebIdx = 2)
+            val popPage1 = PopularVideoPage(nextWebPageNumber = 1)
+            val popPage2 = PopularVideoPage(nextWebPageNumber = 2)
+
+            coEvery { recommendRepo.getRecommendVideos(rcmdPage1, any()) } returns
+                RecommendData(items = (1..24).map { fakeUgcItem(it.toLong()) }, nextPage = rcmdPage2)
+            coEvery { recommendRepo.getRecommendVideos(rcmdPage2, any()) } returns
+                RecommendData(items = listOf(fakeUgcItem(101)), nextPage = rcmdPage2)
+            coEvery { recommendRepo.getPopularVideos(popPage1, any()) } returns
+                PopularVideoData(list = listOf(fakeUgcItem(1)), nextPage = popPage2, noMore = false)
+            coEvery { recommendRepo.getPopularVideos(popPage2, any()) } returns
+                PopularVideoData(list = listOf(fakeUgcItem(201)), nextPage = popPage2, noMore = false)
+            coEvery { userRepo.getDynamicVideos(1, "", "", any()) } returns
+                DynamicVideoData(
+                    videos = listOf(fakeDynamicVideo(10)),
+                    hasMore = true,
+                    historyOffset = "o1",
+                    updateBaseline = "b1",
+                )
+            coEvery { userRepo.getDynamicVideos(2, "o1", "b1", any()) } returns
+                DynamicVideoData(
+                    videos = listOf(fakeDynamicVideo(301)),
+                    hasMore = true,
+                    historyOffset = "o2",
+                    updateBaseline = "b2",
+                )
+
+            Prefs.isLogin = true
+            viewModel = createViewModel()
+            advanceUntilIdle()
+
+            viewModel.refreshRecommend()
+            viewModel.refreshPopular()
+            viewModel.refreshDynamic()
+            advanceUntilIdle()
+
+            coEvery { recommendRepo.getRecommendVideos(rcmdPage1, any()) } returns
+                RecommendData(items = (901L..924L).map { fakeUgcItem(it) }, nextPage = rcmdPage2, hasMore = false)
+            coEvery { recommendRepo.getPopularVideos(popPage1, any()) } returns
+                PopularVideoData(list = listOf(fakeUgcItem(902)), nextPage = popPage2, noMore = false)
+            coEvery { userRepo.getDynamicVideos(1, "", "", any()) } returns
+                DynamicVideoData(
+                    videos = listOf(fakeDynamicVideo(903)),
+                    hasMore = true,
+                    historyOffset = "o9",
+                    updateBaseline = "b9",
+                )
+
+            accountFlow.value = AccountUiState(isLogin = true, uid = 200L)
+            advanceUntilIdle()
+
+            val state = viewModel.uiState.value
+            assertThat(state.currentUid).isEqualTo(200L)
+            assertThat(state.recommendItems.first().aid).isEqualTo(901L)
+            assertThat(state.recommendItems.none { it.aid == 101L }).isTrue()
+            assertThat(state.popularItems.map { it.aid }).containsExactly(902L)
+            assertThat(state.dynamicItems.map { it.aid }).containsExactly(903L)
+            coVerify(atLeast = 2) { recommendRepo.getRecommendVideos(rcmdPage1, any()) }
+            coVerify(atLeast = 2) { recommendRepo.getPopularVideos(popPage1, any()) }
+            coVerify(atLeast = 2) { userRepo.getDynamicVideos(1, "", "", any()) }
+        }
+
+    @Test
     fun `refreshDynamic does nothing when not logged in`() =
         runTest(testDispatcher) {
             viewModel = createViewModel()

@@ -63,6 +63,8 @@ enum class HomeFilterTab(
  * @param onTabReselected 点击已选中的 Tab 触发刷新回调。
  * @param focusRequester 初始焦点请求器。
  * @param trailingContent 顶栏右侧可选扩展槽位（如刷新按钮）。
+ * @param tabUpFocusRequester Tab 获焦时按「上」方向键直达的焦点请求器（可选）。
+ * @param tabRowFocusRequester 绑定到顶部 [TopNav] TabRow 的焦点请求器（可选）。
  */
 @Composable
 fun HomeFilterChips(
@@ -72,6 +74,8 @@ fun HomeFilterChips(
     onTabReselected: (HomeFilterTab) -> Unit = {},
     focusRequester: FocusRequester? = null,
     trailingContent: (@Composable () -> Unit)? = null,
+    tabUpFocusRequester: FocusRequester? = null,
+    tabRowFocusRequester: FocusRequester? = null,
 ) {
     TopNav(
         modifier = if (focusRequester != null) modifier.focusRequester(focusRequester) else modifier,
@@ -79,6 +83,8 @@ fun HomeFilterChips(
         selectedIndex = HomeFilterTab.entries.indexOf(selectedTab),
         isLargePadding = false,
         trailingContent = trailingContent,
+        tabUpFocusRequester = tabUpFocusRequester,
+        tabRowFocusRequester = tabRowFocusRequester,
         onSelectedChanged = onTabSelected,
         onClick = onTabReselected,
     )

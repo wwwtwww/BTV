@@ -11,8 +11,11 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -70,8 +73,11 @@ fun DynamicsScreen(
     val distinctItems = remember(state.dynamicItems) { state.dynamicItems.distinctBy { it.aid } }
     val currentItemCount by rememberUpdatedState(distinctItems.size)
 
+    var lastHandledRefreshVersion by rememberSaveable { mutableIntStateOf(state.dynamicRefreshVersion) }
+
     LaunchedEffect(state.dynamicRefreshVersion) {
-        if (state.dynamicRefreshVersion > 0) {
+        if (state.dynamicRefreshVersion != lastHandledRefreshVersion) {
+            lastHandledRefreshVersion = state.dynamicRefreshVersion
             gridState.scrollToItem(0)
         }
     }
