@@ -57,6 +57,9 @@ private const val SHELF_TITLE_RECOMMEND = "为你推荐"
 /** 默认热门泳道标题。 */
 private const val SHELF_TITLE_POPULAR = "今日热门"
 
+/** 默认关注动态泳道标题。 */
+private const val SHELF_TITLE_DYNAMICS = "关注动态"
+
 /**
  * 首页 Tab 状态。
  *
@@ -118,6 +121,8 @@ class HomeViewModel
         val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
         private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+
+        /** 首页一次性 Toast 提示事件流（如刷新失败、暂无更多内容）。 */
         val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
 
         private var recommendNextPage = RecommendPage()
@@ -250,6 +255,16 @@ class HomeViewModel
             shelfTitle: String,
         ): HeroShowcaseData {
             val base = HeroShowcaseData.fromUgcItem(item, shelfTitle)
+            val cached = heroMetaCache[item.aid]
+            return if (cached != null) base.mergeBriefMeta(cached) else base
+        }
+
+        private fun buildSeedHeroFromDynamic(
+            item: DynamicVideo,
+            shelfTitle: String,
+        ): HeroShowcaseData {
+            val card = VideoCardData.fromDynamicVideo(item)
+            val base = HeroShowcaseData.fromVideoCardData(card, shelfTitle)
             val cached = heroMetaCache[item.aid]
             return if (cached != null) base.mergeBriefMeta(cached) else base
         }
@@ -739,10 +754,17 @@ class HomeViewModel
                             dynamicHistoryOffset = fetched.historyOffset
                             dynamicUpdateBaseline = fetched.updateBaseline
                             _uiState.update { state ->
+                                val nextHero =
+                                    if (state.heroShowcase?.sourceShelfTitle == SHELF_TITLE_DYNAMICS) {
+                                        buildSeedHeroFromDynamic(fetched.videos.first(), SHELF_TITLE_DYNAMICS)
+                                    } else {
+                                        state.heroShowcase
+                                    }
                                 state.copy(
                                     dynamicItems = fetched.videos,
                                     dynamicHasMore = fetched.hasMore,
                                     dynamicRefreshVersion = state.dynamicRefreshVersion + 1,
+                                    heroShowcase = nextHero,
                                 )
                             }
                         } else if (fetched != null) {
@@ -798,11 +820,20 @@ class HomeViewModel
             if (isLogin) {
                 if (_uiState.value.dynamicItems.isEmpty()) loadDynamic()
             } else {
+                dynamicLoadJob?.cancel()
+                ++dynamicRequestId
                 dynamicCurrentPage = 0
                 dynamicHistoryOffset = null
                 dynamicUpdateBaseline = null
                 _uiState.update {
-                    it.copy(dynamicItems = emptyList(), dynamicHasMore = true, dynamicError = false, currentUid = 0L)
+                    it.copy(
+                        dynamicItems = emptyList(),
+                        dynamicLoading = false,
+                        dynamicRefreshing = false,
+                        dynamicHasMore = true,
+                        dynamicError = false,
+                        currentUid = 0L,
+                    )
                 }
             }
         }

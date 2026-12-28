@@ -9,8 +9,11 @@ import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -51,8 +54,11 @@ fun RecommendScreen(
     val distinctItems = remember(state.recommendItems) { state.recommendItems.distinctBy { it.aid } }
     val currentItemCount by rememberUpdatedState(distinctItems.size)
 
+    var lastHandledRefreshVersion by rememberSaveable { mutableIntStateOf(state.recommendRefreshVersion) }
+
     LaunchedEffect(state.recommendRefreshVersion) {
-        if (state.recommendRefreshVersion > 0) {
+        if (state.recommendRefreshVersion != lastHandledRefreshVersion) {
+            lastHandledRefreshVersion = state.recommendRefreshVersion
             gridState.scrollToItem(0)
         }
     }

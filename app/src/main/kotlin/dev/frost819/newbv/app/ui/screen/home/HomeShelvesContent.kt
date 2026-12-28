@@ -16,7 +16,10 @@ import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalContext
@@ -79,15 +82,13 @@ fun HomeShelvesContent(
     val listState = rememberLazyListState()
     val watchLaterViewModel: WatchLaterViewModel = hiltViewModel()
 
-    LaunchedEffect(
-        state.recommendRefreshVersion,
-        state.popularRefreshVersion,
-        state.dynamicRefreshVersion,
-    ) {
-        if (state.recommendRefreshVersion > 0 ||
-            state.popularRefreshVersion > 0 ||
-            state.dynamicRefreshVersion > 0
-        ) {
+    val combinedRefreshVersion =
+        state.recommendRefreshVersion + state.popularRefreshVersion + state.dynamicRefreshVersion
+    var lastHandledRefreshVersion by rememberSaveable { mutableIntStateOf(combinedRefreshVersion) }
+
+    LaunchedEffect(combinedRefreshVersion) {
+        if (combinedRefreshVersion != lastHandledRefreshVersion) {
+            lastHandledRefreshVersion = combinedRefreshVersion
             listState.scrollToItem(0)
         }
     }

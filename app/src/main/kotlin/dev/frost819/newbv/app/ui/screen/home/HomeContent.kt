@@ -1,5 +1,6 @@
 package dev.frost819.newbv.app.ui.screen.home
 
+import android.os.SystemClock
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.RepeatMode
@@ -30,6 +31,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.input.key.KeyEventType
@@ -54,15 +57,20 @@ import dev.frost819.newbv.app.viewmodel.home.HomeViewModel
 import dev.frost819.newbv.core.focus.TvFocusDefaults
 import dev.frost819.newbv.core.focus.isMenuKey
 import dev.frost819.newbv.core.focus.safeRequestFocus
+import dev.frost819.newbv.core.focus.touchClickable
 import dev.frost819.newbv.core.theme.BVShape
 import dev.frost819.newbv.data.datastore.HomeTopNavItem
 import dev.frost819.newbv.data.datastore.Prefs
+
+/** 并发刷新失败 Toast 合并节流窗口（毫秒），避免精选页同时失败时连续弹出多条提示。 */
+private const val REFRESH_TOAST_COOLDOWN_MS = 2_000L
 
 /**
  * 主页内容。
  *
  * 采用全站统一的极简文字与黑白滑动指示条顶部导航栏 [HomeFilterChips]，
- * 右侧提供轻量「刷新」按钮，支持遥控器焦点直达与点击刷新。
+ * 右侧提供轻量「刷新」按钮；在任意顶部 Tab 按「上」方向键可直达该按钮（不经过后续 Tab 触发切换），
+ * 在按钮上按「下」方向键返回当前选中的 Tab。
  * 内容区默认呈现顶部沉浸式 Hero Showcase 舞台与多横向泳道视图 [HomeShelvesContent]，
  * 或无缝切换至单分类沉浸瀑布流。
  *
@@ -93,13 +101,20 @@ fun HomeContent(
     CollectWatchLaterEffects(watchLaterViewModel)
 
     LaunchedEffect(viewModel) {
+        var lastToastTimeMs = 0L
         viewModel.toastEvents.collect { message ->
-            ToastUtils.show(context, message)
+            val now = SystemClock.elapsedRealtime()
+            if (now - lastToastTimeMs >= REFRESH_TOAST_COOLDOWN_MS) {
+                lastToastTimeMs = now
+                ToastUtils.show(context, message)
+            }
         }
     }
 
     // 菜单键刷新仅在焦点位于导航行时生效，避免与内容区卡片的菜单键弹窗冲突
     var chipsHasFocus by remember { mutableStateOf(false) }
+    val refreshFocusRequester = remember { FocusRequester() }
+    val tabRowFocusRequester = remember { FocusRequester() }
 
     val isCurrentTabRefreshing =
         when (selectedTab) {
@@ -151,8 +166,14 @@ fun HomeContent(
                     refreshCurrentTab(tab)
                 },
                 focusRequester = navFocusRequester,
+                tabUpFocusRequester = refreshFocusRequester,
+                tabRowFocusRequester = tabRowFocusRequester,
                 trailingContent = {
                     HomeRefreshButton(
+                        modifier =
+                            Modifier
+                                .focusRequester(refreshFocusRequester)
+                                .focusProperties { down = tabRowFocusRequester },
                         isRefreshing = isCurrentTabRefreshing,
                         onClick = { refreshCurrentTab(selectedTab) },
                     )
@@ -214,6 +235,7 @@ fun HomeContent(
  */
 @Composable
 private fun HomeRefreshButton(
+    modifier: Modifier = Modifier,
     isRefreshing: Boolean,
     onClick: () -> Unit,
 ) {
@@ -234,9 +256,11 @@ private fun HomeRefreshButton(
         } else {
             0f
         }
+    val handleClick = { if (!isRefreshing) onClick() }
 
     Surface(
-        onClick = { if (!isRefreshing) onClick() },
+        modifier = modifier.touchClickable(onClick = handleClick),
+        onClick = handleClick,
         shape = ClickableSurfaceDefaults.shape(shape = BVShape.medium),
         scale = TvFocusDefaults.surfaceScale(),
         colors =

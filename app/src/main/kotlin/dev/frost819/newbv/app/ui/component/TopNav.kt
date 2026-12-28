@@ -18,6 +18,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.focus.onFocusChanged
@@ -57,6 +58,8 @@ interface TopNavItem {
  * @param isLargePadding 内容区未获焦点时是否使用较大内边距。
  * @param horizontalPadding 左右水平内边距，默认 24.dp。
  * @param trailingContent 顶栏右侧可选扩展槽位（如搜索页的轻量筛选按钮）。
+ * @param tabUpFocusRequester Tab 获焦时按「上」方向键跳转的目标焦点请求器（可选）。
+ * @param tabRowFocusRequester 绑定到 [TabRow] 的焦点请求器（用于从上方控件按「下」键回到当前选中 Tab，可选）。
  * @param onSelectedChanged Tab 焦点切换回调。
  * @param onClick Tab 点击回调（常用于刷新）。
  */
@@ -69,6 +72,8 @@ fun <T : TopNavItem> TopNav(
     isLargePadding: Boolean = false,
     horizontalPadding: Dp = 24.dp,
     trailingContent: (@Composable () -> Unit)? = null,
+    tabUpFocusRequester: FocusRequester? = null,
+    tabRowFocusRequester: FocusRequester? = null,
     onSelectedChanged: (T) -> Unit = {},
     onClick: (T) -> Unit = {},
 ) {
@@ -104,10 +109,18 @@ fun <T : TopNavItem> TopNav(
         horizontalArrangement = Arrangement.Start,
         verticalAlignment = Alignment.CenterVertically,
     ) {
+        val tabRowModifier =
+            Modifier
+                .then(
+                    if (tabRowFocusRequester != null) {
+                        Modifier.focusRequester(tabRowFocusRequester)
+                    } else {
+                        Modifier
+                    },
+                ).focusRestorer(focusRequester)
+
         TabRow(
-            modifier =
-                Modifier
-                    .focusRestorer(focusRequester),
+            modifier = tabRowModifier,
             selectedTabIndex = selectedTabIndex,
             containerColor = Color.Transparent,
             separator = { Spacer(modifier = Modifier.width(8.dp)) },
@@ -123,8 +136,18 @@ fun <T : TopNavItem> TopNav(
             },
         ) {
             items.forEachIndexed { index, tab ->
+                val tabModifier =
+                    Modifier
+                        .then(if (index == 0) Modifier.focusRequester(focusRequester) else Modifier)
+                        .then(
+                            if (tabUpFocusRequester != null) {
+                                Modifier.focusProperties { up = tabUpFocusRequester }
+                            } else {
+                                Modifier
+                            },
+                        )
                 NavItemTab(
-                    modifier = if (index == 0) Modifier.focusRequester(focusRequester) else Modifier,
+                    modifier = tabModifier,
                     topNavItem = tab,
                     selected = index == selectedTabIndex,
                     onFocus = {

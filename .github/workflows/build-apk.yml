@@ -36,6 +36,10 @@ on:
 permissions:
   contents: read
 
+concurrency:
+  group: ${{ github.workflow }}-${{ github.event.pull_request.head.ref || github.ref_name }}
+  cancel-in-progress: true
+
 jobs:
   build:
     name: Build APK (${{ inputs.build_type || 'release' }})
@@ -62,12 +66,19 @@ jobs:
           RUN_ALL_TESTS: ${{ inputs.run_all_tests || false }}
           EVENT_NAME: ${{ github.event_name }}
           EVENT_BEFORE: ${{ github.event.before }}
+          PR_BASE_REF: ${{ github.base_ref }}
         run: |
           if [ "$RUN_ALL_TESTS" = "true" ]; then
             ./gradlew test compileDebugAndroidTestKotlin --stacktrace
           else
-            if [ "$EVENT_NAME" = "push" ]; then
-              BASE_REF="$EVENT_BEFORE"
+            if [ "$EVENT_NAME" = "pull_request" ] && [ -n "$PR_BASE_REF" ]; then
+              BASE_REF="origin/$PR_BASE_REF"
+            elif [ "$EVENT_NAME" = "push" ]; then
+              if [[ -z "$EVENT_BEFORE" || "$EVENT_BEFORE" =~ ^0+$ ]]; then
+                BASE_REF="origin/main"
+              else
+                BASE_REF="$EVENT_BEFORE"
+              fi
             else
               BASE_REF="HEAD~1"
             fi
