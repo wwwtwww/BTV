@@ -2,6 +2,8 @@ package dev.frost819.newbv.app.network
 
 import dev.frost819.newbv.app.network.entity.GithubRelease
 import dev.frost819.newbv.app.network.entity.findApkAsset
+import dev.frost819.newbv.biliapi.util.runSuspendCatching
+import dev.frost819.newbv.core.log.Loggers
 import io.ktor.client.HttpClient
 import io.ktor.client.engine.okhttp.OkHttp
 import io.ktor.client.plugins.BrowserUserAgent
@@ -25,16 +27,36 @@ import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.io.File
 import java.io.IOException
+import java.net.URI
+import java.util.concurrent.TimeUnit
 
 /**
  * GitHub Releases API 封装。
  *
  * 用于检查更新和下载 APK。仓库地址：`wwwtwww/BTV`。
- * 下载通过 `ghfast.top` 代理加速国内访问。
+ * 下载优先直连 GitHub 官方地址，失败时自动按顺序回退多个公开镜像节点，并对写入内容执行 APK 头与大小校验。
  */
 object GithubApi {
+    private val logger = Loggers.get("GithubApi")
     private const val OWNER = "wwwtwww"
     private const val REPO = "BTV"
+
+    private const val API_CONNECT_TIMEOUT_SECONDS = 10L
+    private const val API_READ_TIMEOUT_SECONDS = 15L
+    private const val DOWNLOAD_CONNECT_TIMEOUT_SECONDS = 8L
+    private const val DOWNLOAD_READ_TIMEOUT_SECONDS = 30L
+    private const val DOWNLOAD_WRITE_TIMEOUT_SECONDS = 15L
+
+    /** ZIP / APK 文件头魔数（`PK\x03\x04`）。 */
+    private val APK_ZIP_MAGIC = byteArrayOf(0x50, 0x4B, 0x03, 0x04)
+
+    /** GitHub 直连失败时的备用加速镜像前缀（按优先级排序）。 */
+    private val FALLBACK_MIRROR_PREFIXES =
+        listOf(
+            "https://gh-proxy.org/",
+            "https://gh-proxy.com/",
+            "https://ghproxy.net/",
+        )
 
     private val json =
         Json {
@@ -45,6 +67,12 @@ object GithubApi {
 
     private val client: HttpClient =
         HttpClient(OkHttp) {
+            engine {
+                config {
+                    connectTimeout(API_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    readTimeout(API_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                }
+            }
             BrowserUserAgent()
             install(ContentNegotiation) {
                 json(json)
@@ -59,6 +87,20 @@ object GithubApi {
                     host = "api.github.com"
                 }
             }
+        }
+
+    private val downloadClient: HttpClient =
+        HttpClient(OkHttp) {
+            engine {
+                config {
+                    connectTimeout(DOWNLOAD_CONNECT_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    readTimeout(DOWNLOAD_READ_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    writeTimeout(DOWNLOAD_WRITE_TIMEOUT_SECONDS, TimeUnit.SECONDS)
+                    followRedirects(true)
+                    followSslRedirects(true)
+                }
+            }
+            BrowserUserAgent()
         }
 
     /** 获取最新 Release（非预发布）。 */
@@ -95,33 +137,171 @@ object GithubApi {
         file: File,
         onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
     ) {
-        val downloadUrl =
-            release.findApkAsset()?.browserDownloadUrl
+        val asset =
+            release.findApkAsset()
                 ?: throw IllegalStateException("未在 Release ${release.tagName} 中找到可用的 APK 附件")
-        downloadUpdate(downloadUrl, file, onProgress)
+        downloadUpdate(
+            downloadUrl = asset.browserDownloadUrl,
+            file = file,
+            expectedSize = asset.size.toLong().takeIf { it > 0L },
+            onProgress = onProgress,
+        )
     }
 
+    /**
+     * 从指定 URL 下载 APK 安装包，直连失败或校验不通过时自动回退备用镜像。
+     *
+     * @param downloadUrl 官方 APK 下载地址。
+     * @param file 目标文件路径（仅在下载且校验成功后原子写入）。
+     * @param expectedSize 期望文件字节数（可选；大于 0 时严格校验）。
+     * @param onProgress 下载进度回调（已下载字节, 总字节）。
+     */
     suspend fun downloadUpdate(
         downloadUrl: String,
         file: File,
+        expectedSize: Long? = null,
         onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
     ) {
-        client
+        downloadUpdateWithFallback(
+            downloadUrl = downloadUrl,
+            file = file,
+            expectedSize = expectedSize,
+            onProgress = onProgress,
+        )
+    }
+
+    /**
+     * 构建下载候选 URL 列表：始终优先 GitHub 官方直链，仅对 github.com 域名追加备用镜像。
+     */
+    internal fun buildDownloadCandidateUrls(originalUrl: String): List<String> {
+        val isGitHubHost =
+            originalUrl.startsWith("https://github.com/", ignoreCase = true) ||
+                originalUrl.startsWith("http://github.com/", ignoreCase = true)
+        if (!isGitHubHost) return listOf(originalUrl)
+        return buildList {
+            add(originalUrl)
+            FALLBACK_MIRROR_PREFIXES.forEach { prefix ->
+                add("$prefix$originalUrl")
+            }
+        }.distinct()
+    }
+
+    /**
+     * 校验已下载临时文件是否为合法 APK（ZIP 魔数及可选字节数校验）。
+     */
+    internal fun validateDownloadedApk(
+        file: File,
+        expectedSize: Long?,
+    ) {
+        if (!file.exists() || file.length() < APK_ZIP_MAGIC.size) {
+            throw IOException("下载内容不是有效的 APK 安装包（文件为空或过小）")
+        }
+        val header = ByteArray(APK_ZIP_MAGIC.size)
+        val bytesRead = file.inputStream().use { input -> input.read(header) }
+        if (bytesRead != APK_ZIP_MAGIC.size || !header.contentEquals(APK_ZIP_MAGIC)) {
+            throw IOException("下载内容不是有效的 APK 安装包（文件头校验失败）")
+        }
+        if (expectedSize != null && expectedSize > 0L && file.length() != expectedSize) {
+            throw IOException("安装包大小不完整（期望 $expectedSize 字节，实际 ${file.length()} 字节）")
+        }
+    }
+
+    /**
+     * 按候选顺序尝试下载至 `.part` 临时文件并校验，全部失败时清理并抛出聚合异常。
+     */
+    internal suspend fun downloadUpdateWithFallback(
+        downloadUrl: String,
+        file: File,
+        expectedSize: Long? = null,
+        onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
+        candidateUrls: List<String> = buildDownloadCandidateUrls(downloadUrl),
+        downloader: suspend (
+            url: String,
+            targetFile: File,
+            onProgress: (Long, Long) -> Unit,
+        ) -> Unit = ::downloadSingleCandidate,
+    ) {
+        if (candidateUrls.isEmpty()) {
+            throw IOException("无可用下载地址")
+        }
+        file.parentFile?.let { parent ->
+            if (!parent.exists()) parent.mkdirs()
+        }
+
+        val errors = mutableListOf<String>()
+        var lastError: Throwable? = null
+
+        for (candidateUrl in candidateUrls) {
+            val host = extractHost(candidateUrl)
+            val partFile = File(file.parentFile, "${file.name}.part")
+            if (partFile.exists()) partFile.delete()
+            onProgress(0L, expectedSize ?: 0L)
+
+            val attempt =
+                try {
+                    runSuspendCatching {
+                        downloader(candidateUrl, partFile, onProgress)
+                        validateDownloadedApk(partFile, expectedSize)
+                        promotePartFile(partFile, file)
+                    }
+                } finally {
+                    // 无论成功、普通失败还是协程取消，都确保不遗留 .part 临时文件
+                    if (partFile.exists()) partFile.delete()
+                }
+
+            if (attempt.isSuccess) {
+                logger.info { "Downloaded update via $host" }
+                return
+            }
+
+            val error = attempt.exceptionOrNull()
+            logger.warn(error) { "Update download attempt failed for $host" }
+            val detail = error?.message?.takeIf { it.isNotBlank() } ?: error?.javaClass?.simpleName ?: "未知错误"
+            errors.add("$host: $detail")
+            lastError = error
+        }
+
+        if (file.exists()) file.delete()
+        throw IOException("所有下载通道均失败（${errors.joinToString("；")}）", lastError)
+    }
+
+    private suspend fun downloadSingleCandidate(
+        url: String,
+        targetFile: File,
+        onProgress: (Long, Long) -> Unit,
+    ) {
+        downloadClient
             .prepareRequest {
-                url(toGhProxyUrl(downloadUrl))
+                url(url)
                 onDownload { downloaded, total ->
-                    onProgress(downloaded, total ?: 0)
+                    onProgress(downloaded, total ?: 0L)
                 }
             }.execute { response ->
                 if (!response.status.isSuccess()) {
-                    if (file.exists()) file.delete()
-                    throw IOException("下载更新失败: HTTP ${response.status.value} ${response.status.description}")
+                    throw IOException("HTTP ${response.status.value} ${response.status.description}")
                 }
-                file.outputStream().use { outputStream ->
+                targetFile.outputStream().use { outputStream ->
                     response.bodyAsChannel().copyTo(outputStream)
                 }
             }
     }
+
+    private fun promotePartFile(
+        partFile: File,
+        targetFile: File,
+    ) {
+        if (targetFile.exists()) targetFile.delete()
+        if (partFile.renameTo(targetFile)) return
+        partFile.inputStream().use { input ->
+            targetFile.outputStream().use { output ->
+                input.copyTo(output)
+            }
+        }
+        partFile.delete()
+    }
+
+    private fun extractHost(url: String): String =
+        runCatching { URI(url).host }.getOrNull()?.takeIf { it.isNotBlank() } ?: url
 
     private fun checkErrorMessage(data: String) {
         val responseElement = json.parseToJsonElement(data)
@@ -134,6 +314,4 @@ object GithubApi {
             }
         }
     }
-
-    private fun toGhProxyUrl(originalUrl: String): String = "https://ghfast.top/$originalUrl"
 }

@@ -504,11 +504,11 @@ fun UpdateDialog(
                             val expectedSize = apkAsset.size.toLong()
                             if (!tempFile.exists() || tempFile.length() <= 0L || tempFile.length() != expectedSize) {
                                 if (tempFile.exists()) tempFile.delete()
-                                tempFile.createNewFile()
 
                                 GithubApi.downloadUpdate(
                                     downloadUrl = apkAsset.browserDownloadUrl,
                                     file = tempFile,
+                                    expectedSize = expectedSize.takeIf { it > 0L },
                                 ) { downloaded: Long, total: Long ->
                                     bytesSentTotal = downloaded
                                     contentLength = total
