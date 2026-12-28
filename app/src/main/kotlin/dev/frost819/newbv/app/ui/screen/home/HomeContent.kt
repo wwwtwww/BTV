@@ -63,7 +63,18 @@ import dev.frost819.newbv.data.datastore.HomeTopNavItem
 import dev.frost819.newbv.data.datastore.Prefs
 
 /** 并发刷新失败 Toast 合并节流窗口（毫秒），避免精选页同时失败时连续弹出多条提示。 */
-private const val REFRESH_TOAST_COOLDOWN_MS = 2_000L
+internal const val REFRESH_TOAST_COOLDOWN_MS = 2_000L
+
+/**
+ * 判断当前时间点是否允许展示刷新提示 Toast。
+ *
+ * 使用可空 [lastShownMs] 避免设备刚启动或测试虚拟时钟（`elapsedRealtime() < cooldownMs`）时误吞首条提示。
+ */
+internal fun shouldShowRefreshToast(
+    nowMs: Long,
+    lastShownMs: Long?,
+    cooldownMs: Long = REFRESH_TOAST_COOLDOWN_MS,
+): Boolean = lastShownMs == null || nowMs - lastShownMs >= cooldownMs
 
 /**
  * 主页内容。
@@ -101,10 +112,10 @@ fun HomeContent(
     CollectWatchLaterEffects(watchLaterViewModel)
 
     LaunchedEffect(viewModel) {
-        var lastToastTimeMs = 0L
+        var lastToastTimeMs: Long? = null
         viewModel.toastEvents.collect { message ->
             val now = SystemClock.elapsedRealtime()
-            if (now - lastToastTimeMs >= REFRESH_TOAST_COOLDOWN_MS) {
+            if (shouldShowRefreshToast(nowMs = now, lastShownMs = lastToastTimeMs)) {
                 lastToastTimeMs = now
                 ToastUtils.show(context, message)
             }
