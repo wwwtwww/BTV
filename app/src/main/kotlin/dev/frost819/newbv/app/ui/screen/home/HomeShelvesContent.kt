@@ -14,6 +14,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.AccountCircle
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
@@ -78,6 +79,19 @@ fun HomeShelvesContent(
     val listState = rememberLazyListState()
     val watchLaterViewModel: WatchLaterViewModel = hiltViewModel()
 
+    LaunchedEffect(
+        state.recommendRefreshVersion,
+        state.popularRefreshVersion,
+        state.dynamicRefreshVersion,
+    ) {
+        if (state.recommendRefreshVersion > 0 ||
+            state.popularRefreshVersion > 0 ||
+            state.dynamicRefreshVersion > 0
+        ) {
+            listState.scrollToItem(0)
+        }
+    }
+
     val recommendCards =
         remember(state.recommendItems) {
             state.recommendItems.map { VideoCardData.fromUgcItem(it) }
@@ -134,6 +148,7 @@ fun HomeShelvesContent(
                         onSeeAllClick = { onSelectTab(HomeFilterTab.Recommend) },
                         onLoadMore = { viewModel.loadRecommend() },
                         hasMore = state.recommendHasMore,
+                        refreshVersion = state.recommendRefreshVersion,
                         focusSaver = focusSaver,
                     )
                 }
@@ -159,6 +174,7 @@ fun HomeShelvesContent(
                             onSeeAllClick = { onSelectTab(HomeFilterTab.Dynamics) },
                             onLoadMore = { viewModel.loadDynamic() },
                             hasMore = state.dynamicHasMore,
+                            refreshVersion = state.dynamicRefreshVersion,
                             focusSaver = focusSaver,
                         )
                     }
@@ -187,6 +203,7 @@ fun HomeShelvesContent(
                         onSeeAllClick = { onSelectTab(HomeFilterTab.Popular) },
                         onLoadMore = { viewModel.loadPopular() },
                         hasMore = state.popularHasMore,
+                        refreshVersion = state.popularRefreshVersion,
                         focusSaver = focusSaver,
                     )
                 }

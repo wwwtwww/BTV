@@ -4,12 +4,13 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
-import androidx.compose.foundation.lazy.grid.itemsIndexed
+import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
@@ -47,6 +48,14 @@ fun RecommendScreen(
     val state by viewModel.uiState.collectAsStateWithLifecycle()
     val gridState = rememberLazyGridState()
     val watchLaterViewModel: WatchLaterViewModel = hiltViewModel()
+    val distinctItems = remember(state.recommendItems) { state.recommendItems.distinctBy { it.aid } }
+    val currentItemCount by rememberUpdatedState(distinctItems.size)
+
+    LaunchedEffect(state.recommendRefreshVersion) {
+        if (state.recommendRefreshVersion > 0) {
+            gridState.scrollToItem(0)
+        }
+    }
 
     LaunchedEffect(gridState) {
         snapshotFlow {
@@ -55,7 +64,7 @@ fun RecommendScreen(
                 ?.index
         }.distinctUntilChanged()
             .filter { index ->
-                index != null && index >= state.recommendItems.size - 20
+                index != null && index >= currentItemCount - 20
             }.collect {
                 viewModel.loadRecommend()
             }
@@ -69,10 +78,10 @@ fun RecommendScreen(
         horizontalArrangement = Arrangement.spacedBy(24.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        itemsIndexed(
-            items = state.recommendItems,
-            key = { index, _ -> index },
-        ) { index, item ->
+        items(
+            items = distinctItems,
+            key = { item -> item.aid },
+        ) { item ->
             val cardData =
                 remember(item) {
                     VideoCardData(

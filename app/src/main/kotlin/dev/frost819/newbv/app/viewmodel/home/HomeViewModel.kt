@@ -9,9 +9,11 @@ import dev.frost819.newbv.app.ui.component.videocard.VideoCardData
 import dev.frost819.newbv.biliapi.entity.home.RecommendData
 import dev.frost819.newbv.biliapi.entity.home.RecommendPage
 import dev.frost819.newbv.biliapi.entity.home.VideoBriefMeta
+import dev.frost819.newbv.biliapi.entity.rank.PopularVideoData
 import dev.frost819.newbv.biliapi.entity.rank.PopularVideoPage
 import dev.frost819.newbv.biliapi.entity.ugc.UgcItem
 import dev.frost819.newbv.biliapi.entity.user.DynamicVideo
+import dev.frost819.newbv.biliapi.entity.user.DynamicVideoData
 import dev.frost819.newbv.biliapi.repositories.RecommendVideoRepository
 import dev.frost819.newbv.biliapi.repositories.UserRepository
 import dev.frost819.newbv.biliapi.util.runSuspendCatching
@@ -20,8 +22,11 @@ import dev.frost819.newbv.data.datastore.Prefs
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.map
@@ -60,14 +65,20 @@ private const val SHELF_TITLE_POPULAR = "今日热门"
 data class HomeUiState(
     val recommendItems: List<UgcItem> = emptyList(),
     val recommendLoading: Boolean = false,
+    val recommendRefreshing: Boolean = false,
+    val recommendRefreshVersion: Int = 0,
     val recommendHasMore: Boolean = true,
     val recommendError: Boolean = false,
     val popularItems: List<UgcItem> = emptyList(),
     val popularLoading: Boolean = false,
+    val popularRefreshing: Boolean = false,
+    val popularRefreshVersion: Int = 0,
     val popularHasMore: Boolean = true,
     val popularError: Boolean = false,
     val dynamicItems: List<DynamicVideo> = emptyList(),
     val dynamicLoading: Boolean = false,
+    val dynamicRefreshing: Boolean = false,
+    val dynamicRefreshVersion: Int = 0,
     val dynamicHasMore: Boolean = true,
     val dynamicError: Boolean = false,
     val isLogin: Boolean = false,
@@ -106,6 +117,9 @@ class HomeViewModel
         private val _uiState = MutableStateFlow(HomeUiState())
         val uiState: StateFlow<HomeUiState> = _uiState.asStateFlow()
 
+        private val _toastEvents = MutableSharedFlow<String>(extraBufferCapacity = 4)
+        val toastEvents: SharedFlow<String> = _toastEvents.asSharedFlow()
+
         private var recommendNextPage = RecommendPage()
         private var popularNextPage = PopularVideoPage()
         private var dynamicCurrentPage = 0
@@ -116,6 +130,9 @@ class HomeViewModel
         private var popularLoadJob: Job? = null
         private var dynamicLoadJob: Job? = null
         private var heroDebounceJob: Job? = null
+        private var recommendRequestId = 0
+        private var popularRequestId = 0
+        private var dynamicRequestId = 0
 
         /**
          * 视频轻量简介/分区内存 LRU 缓存，避免遥控器来回浏览时重复请求详情接口。
@@ -257,6 +274,7 @@ class HomeViewModel
             }
 
             _uiState.update { it.copy(recommendLoading = true, recommendError = false) }
+            val requestId = ++recommendRequestId
 
             recommendLoadJob =
                 viewModelScope.launch {
@@ -320,34 +338,118 @@ class HomeViewModel
                             _uiState.update { it.copy(recommendError = true) }
                         }
                     } finally {
-                        _uiState.update { it.copy(recommendLoading = false) }
+                        if (recommendRequestId == requestId) {
+                            _uiState.update { it.copy(recommendLoading = false) }
+                        }
                     }
                 }
         }
 
         /**
-         * 清空推荐数据并重新加载。
+         * 刷新推荐视频（向后翻页获取新批次，不重置游标）。
+         *
+         * 刷新期间保留旧列表避免界面闪烁；到达末尾或返回空页时自动回绕到第 1 页；
+         * 请求失败时保留旧列表并发送 Toast 提示（列表为空时置 [HomeUiState.recommendError]）。
          */
         fun refreshRecommend() {
             recommendLoadJob?.cancel()
             heroDebounceJob?.cancel()
-            recommendNextPage = RecommendPage()
-            _uiState.update { state ->
-                val resetHero =
-                    if (state.heroShowcase?.sourceShelfTitle == SHELF_TITLE_RECOMMEND) {
-                        null
-                    } else {
-                        state.heroShowcase
-                    }
-                state.copy(
-                    recommendItems = emptyList(),
-                    recommendLoading = false,
-                    recommendHasMore = true,
+
+            val startPage =
+                if (_uiState.value.recommendHasMore) {
+                    recommendNextPage
+                } else {
+                    RecommendPage()
+                }
+            val hadItems = _uiState.value.recommendItems.isNotEmpty()
+            _uiState.update {
+                it.copy(
+                    recommendLoading = true,
+                    recommendRefreshing = true,
                     recommendError = false,
-                    heroShowcase = resetHero,
                 )
             }
-            loadRecommend()
+            val requestId = ++recommendRequestId
+
+            recommendLoadJob =
+                viewModelScope.launch {
+                    try {
+                        var failed = false
+                        var data: RecommendData? = null
+
+                        runSuspendCatching {
+                            withTimeout(LOAD_TIMEOUT_MS) {
+                                recommendVideoRepository.getRecommendVideos(
+                                    page = startPage,
+                                    preferApiType = prefApiType(),
+                                )
+                            }
+                        }.onSuccess { result ->
+                            data = result
+                        }.onFailure { error ->
+                            logger.error(error) { "Failed to refresh recommend videos" }
+                            failed = true
+                        }
+
+                        if (!failed && data?.items.isNullOrEmpty() && startPage != RecommendPage()) {
+                            logger.debug { "refreshRecommend hit empty page $startPage, wrapping around to page 1" }
+                            runSuspendCatching {
+                                withTimeout(LOAD_TIMEOUT_MS) {
+                                    recommendVideoRepository.getRecommendVideos(
+                                        page = RecommendPage(),
+                                        preferApiType = prefApiType(),
+                                    )
+                                }
+                            }.onSuccess { wrapped ->
+                                data = wrapped
+                            }.onFailure { error ->
+                                logger.error(error) { "Failed to wrap-around refresh recommend videos" }
+                                failed = true
+                            }
+                        }
+
+                        val fetched = data
+                        if (failed) {
+                            if (hadItems) {
+                                _toastEvents.tryEmit("推荐刷新失败，请稍后重试")
+                            } else {
+                                _uiState.update { it.copy(recommendError = true) }
+                            }
+                        } else if (fetched != null && fetched.items.isNotEmpty()) {
+                            recommendNextPage = fetched.nextPage
+                            _uiState.update { state ->
+                                val nextHero =
+                                    if (state.heroShowcase == null ||
+                                        state.heroShowcase.sourceShelfTitle == SHELF_TITLE_RECOMMEND
+                                    ) {
+                                        buildSeedHeroFromUgc(fetched.items.first(), SHELF_TITLE_RECOMMEND)
+                                    } else {
+                                        state.heroShowcase
+                                    }
+                                state.copy(
+                                    recommendItems = fetched.items,
+                                    recommendHasMore = fetched.hasMore,
+                                    recommendRefreshVersion = state.recommendRefreshVersion + 1,
+                                    heroShowcase = nextHero,
+                                )
+                            }
+                        } else if (fetched != null) {
+                            _uiState.update { it.copy(recommendHasMore = fetched.hasMore) }
+                            if (hadItems) {
+                                _toastEvents.tryEmit("暂无更多推荐内容")
+                            }
+                        }
+                    } finally {
+                        if (recommendRequestId == requestId) {
+                            _uiState.update {
+                                it.copy(
+                                    recommendLoading = false,
+                                    recommendRefreshing = false,
+                                )
+                            }
+                        }
+                    }
+                }
         }
 
         /**
@@ -365,6 +467,7 @@ class HomeViewModel
             }
 
             _uiState.update { it.copy(popularLoading = true, popularError = false) }
+            val requestId = ++popularRequestId
 
             popularLoadJob =
                 viewModelScope.launch {
@@ -395,33 +498,117 @@ class HomeViewModel
                             _uiState.update { it.copy(popularError = true) }
                         }
                     } finally {
-                        _uiState.update { it.copy(popularLoading = false) }
+                        if (popularRequestId == requestId) {
+                            _uiState.update { it.copy(popularLoading = false) }
+                        }
                     }
                 }
         }
 
         /**
-         * 清空热门数据并重新加载。
+         * 刷新热门视频（向后翻页获取新批次，不重置游标）。
+         *
+         * 刷新期间保留旧列表避免界面闪烁；到达末尾或返回空页时自动回绕到第 1 页；
+         * 请求失败时保留旧列表并发送 Toast 提示（列表为空时置 [HomeUiState.popularError]）。
          */
         fun refreshPopular() {
             popularLoadJob?.cancel()
-            popularNextPage = PopularVideoPage()
-            _uiState.update { state ->
-                val resetHero =
-                    if (state.heroShowcase?.sourceShelfTitle == SHELF_TITLE_POPULAR) {
-                        null
-                    } else {
-                        state.heroShowcase
-                    }
-                state.copy(
-                    popularItems = emptyList(),
-                    popularLoading = false,
-                    popularHasMore = true,
+
+            val startPage =
+                if (_uiState.value.popularHasMore) {
+                    popularNextPage
+                } else {
+                    PopularVideoPage()
+                }
+            val hadItems = _uiState.value.popularItems.isNotEmpty()
+            _uiState.update {
+                it.copy(
+                    popularLoading = true,
+                    popularRefreshing = true,
                     popularError = false,
-                    heroShowcase = resetHero,
                 )
             }
-            loadPopular()
+            val requestId = ++popularRequestId
+
+            popularLoadJob =
+                viewModelScope.launch {
+                    try {
+                        var failed = false
+                        var data: PopularVideoData? = null
+
+                        runSuspendCatching {
+                            withTimeout(LOAD_TIMEOUT_MS) {
+                                recommendVideoRepository.getPopularVideos(
+                                    page = startPage,
+                                    preferApiType = prefApiType(),
+                                )
+                            }
+                        }.onSuccess { result ->
+                            data = result
+                        }.onFailure { error ->
+                            logger.error(error) { "Failed to refresh popular videos" }
+                            failed = true
+                        }
+
+                        if (!failed && data?.list.isNullOrEmpty() && startPage != PopularVideoPage()) {
+                            logger.debug { "refreshPopular hit empty page $startPage, wrapping around to page 1" }
+                            runSuspendCatching {
+                                withTimeout(LOAD_TIMEOUT_MS) {
+                                    recommendVideoRepository.getPopularVideos(
+                                        page = PopularVideoPage(),
+                                        preferApiType = prefApiType(),
+                                    )
+                                }
+                            }.onSuccess { wrapped ->
+                                data = wrapped
+                            }.onFailure { error ->
+                                logger.error(error) { "Failed to wrap-around refresh popular videos" }
+                                failed = true
+                            }
+                        }
+
+                        val fetched = data
+                        if (failed) {
+                            if (hadItems) {
+                                _toastEvents.tryEmit("热门刷新失败，请稍后重试")
+                            } else {
+                                _uiState.update { it.copy(popularError = true) }
+                            }
+                        } else if (fetched != null && fetched.list.isNotEmpty()) {
+                            popularNextPage = fetched.nextPage
+                            _uiState.update { state ->
+                                val nextHero =
+                                    if (state.heroShowcase == null ||
+                                        state.heroShowcase.sourceShelfTitle == SHELF_TITLE_POPULAR
+                                    ) {
+                                        buildSeedHeroFromUgc(fetched.list.first(), SHELF_TITLE_POPULAR)
+                                    } else {
+                                        state.heroShowcase
+                                    }
+                                state.copy(
+                                    popularItems = fetched.list,
+                                    popularHasMore = !fetched.noMore,
+                                    popularRefreshVersion = state.popularRefreshVersion + 1,
+                                    heroShowcase = nextHero,
+                                )
+                            }
+                        } else if (fetched != null) {
+                            _uiState.update { it.copy(popularHasMore = !fetched.noMore) }
+                            if (hadItems) {
+                                _toastEvents.tryEmit("暂无更多热门内容")
+                            }
+                        }
+                    } finally {
+                        if (popularRequestId == requestId) {
+                            _uiState.update {
+                                it.copy(
+                                    popularLoading = false,
+                                    popularRefreshing = false,
+                                )
+                            }
+                        }
+                    }
+                }
         }
 
         /**
@@ -436,6 +623,7 @@ class HomeViewModel
             if (current.dynamicLoading || !current.dynamicHasMore) return
 
             _uiState.update { it.copy(dynamicLoading = true, dynamicError = false) }
+            val requestId = ++dynamicRequestId
 
             dynamicLoadJob =
                 viewModelScope.launch {
@@ -465,28 +653,115 @@ class HomeViewModel
                             _uiState.update { it.copy(dynamicError = true) }
                         }
                     } finally {
-                        _uiState.update { it.copy(dynamicLoading = false) }
+                        if (dynamicRequestId == requestId) {
+                            _uiState.update { it.copy(dynamicLoading = false) }
+                        }
                     }
                 }
         }
 
         /**
-         * 清空动态数据并重新加载。
+         * 刷新动态视频（向后翻页获取新批次，不重置游标）。
+         *
+         * 刷新期间保留旧列表避免界面闪烁；到达末尾或返回空页时自动回绕到第 1 页；
+         * 请求失败时保留旧列表并发送 Toast 提示（列表为空时置 [HomeUiState.dynamicError]）。
          */
         fun refreshDynamic() {
+            if (!_uiState.value.isLogin) return
             dynamicLoadJob?.cancel()
-            dynamicCurrentPage = 0
-            dynamicHistoryOffset = null
-            dynamicUpdateBaseline = null
+
+            val shouldWrapImmediately = !_uiState.value.dynamicHasMore
+            val targetPage = if (shouldWrapImmediately) 1 else dynamicCurrentPage + 1
+            val targetOffset = if (shouldWrapImmediately) "" else dynamicHistoryOffset.orEmpty()
+            val targetBaseline = if (shouldWrapImmediately) "" else dynamicUpdateBaseline.orEmpty()
+            val hadItems = _uiState.value.dynamicItems.isNotEmpty()
             _uiState.update {
                 it.copy(
-                    dynamicItems = emptyList(),
-                    dynamicLoading = false,
-                    dynamicHasMore = true,
+                    dynamicLoading = true,
+                    dynamicRefreshing = true,
                     dynamicError = false,
                 )
             }
-            loadDynamic()
+            val requestId = ++dynamicRequestId
+
+            dynamicLoadJob =
+                viewModelScope.launch {
+                    try {
+                        var failed = false
+                        var resolvedPage = targetPage
+                        var data: DynamicVideoData? = null
+
+                        runSuspendCatching {
+                            withTimeout(LOAD_TIMEOUT_MS) {
+                                userRepository.getDynamicVideos(
+                                    page = targetPage,
+                                    offset = targetOffset,
+                                    updateBaseline = targetBaseline,
+                                    preferApiType = prefApiType(),
+                                )
+                            }
+                        }.onSuccess { result ->
+                            data = result
+                        }.onFailure { error ->
+                            logger.error(error) { "Failed to refresh dynamic videos" }
+                            failed = true
+                        }
+
+                        if (!failed && data?.videos.isNullOrEmpty() && targetPage != 1) {
+                            logger.debug { "refreshDynamic hit empty page $targetPage, wrapping around to page 1" }
+                            resolvedPage = 1
+                            runSuspendCatching {
+                                withTimeout(LOAD_TIMEOUT_MS) {
+                                    userRepository.getDynamicVideos(
+                                        page = 1,
+                                        offset = "",
+                                        updateBaseline = "",
+                                        preferApiType = prefApiType(),
+                                    )
+                                }
+                            }.onSuccess { wrapped ->
+                                data = wrapped
+                            }.onFailure { error ->
+                                logger.error(error) { "Failed to wrap-around refresh dynamic videos" }
+                                failed = true
+                            }
+                        }
+
+                        val fetched = data
+                        if (failed) {
+                            if (hadItems) {
+                                _toastEvents.tryEmit("动态刷新失败，请稍后重试")
+                            } else {
+                                _uiState.update { it.copy(dynamicError = true) }
+                            }
+                        } else if (fetched != null && fetched.videos.isNotEmpty()) {
+                            dynamicCurrentPage = resolvedPage
+                            dynamicHistoryOffset = fetched.historyOffset
+                            dynamicUpdateBaseline = fetched.updateBaseline
+                            _uiState.update { state ->
+                                state.copy(
+                                    dynamicItems = fetched.videos,
+                                    dynamicHasMore = fetched.hasMore,
+                                    dynamicRefreshVersion = state.dynamicRefreshVersion + 1,
+                                )
+                            }
+                        } else if (fetched != null) {
+                            _uiState.update { it.copy(dynamicHasMore = fetched.hasMore) }
+                            if (hadItems) {
+                                _toastEvents.tryEmit("暂无更多动态内容")
+                            }
+                        }
+                    } finally {
+                        if (dynamicRequestId == requestId) {
+                            _uiState.update {
+                                it.copy(
+                                    dynamicLoading = false,
+                                    dynamicRefreshing = false,
+                                )
+                            }
+                        }
+                    }
+                }
         }
 
         /**
@@ -533,18 +808,47 @@ class HomeViewModel
         }
 
         /**
-         * 切换用户后刷新所有数据。
-         *
-         * 清空推荐/热门/动态列表并重新加载，确保展示新用户的个性化内容。
+         * 切换用户后重置游标并清空所有列表后重新加载，确保展示新用户的个性化内容。
          *
          * @param uid 新用户 UID。
          */
         private fun onUserSwitched(uid: Long) {
+            recommendLoadJob?.cancel()
+            popularLoadJob?.cancel()
+            dynamicLoadJob?.cancel()
+            ++recommendRequestId
+            ++popularRequestId
+            ++dynamicRequestId
             heroDebounceJob?.cancel()
             heroMetaCache.clear()
-            _uiState.update { it.copy(currentUid = uid, heroShowcase = null) }
-            refreshRecommend()
-            refreshPopular()
-            refreshDynamic()
+            recommendNextPage = RecommendPage()
+            popularNextPage = PopularVideoPage()
+            dynamicCurrentPage = 0
+            dynamicHistoryOffset = null
+            dynamicUpdateBaseline = null
+            _uiState.update {
+                it.copy(
+                    currentUid = uid,
+                    heroShowcase = null,
+                    recommendItems = emptyList(),
+                    recommendLoading = false,
+                    recommendRefreshing = false,
+                    recommendHasMore = true,
+                    recommendError = false,
+                    popularItems = emptyList(),
+                    popularLoading = false,
+                    popularRefreshing = false,
+                    popularHasMore = true,
+                    popularError = false,
+                    dynamicItems = emptyList(),
+                    dynamicLoading = false,
+                    dynamicRefreshing = false,
+                    dynamicHasMore = true,
+                    dynamicError = false,
+                )
+            }
+            loadRecommend()
+            loadPopular()
+            loadDynamic()
         }
     }
