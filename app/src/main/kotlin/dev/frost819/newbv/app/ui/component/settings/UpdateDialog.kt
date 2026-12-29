@@ -28,7 +28,6 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -132,10 +131,8 @@ fun UpdateDialog(
     val logger = remember { Loggers.get("UpdateDialog") }
 
     var updateStatus by remember { mutableStateOf(UpdateStatus.UpdatingInfo) }
-    var bytesSentTotal by remember { mutableLongStateOf(0L) }
-    var contentLength by remember { mutableLongStateOf(0L) }
-    var targetProgress by remember { mutableFloatStateOf(0f) }
-    val progress by animateFloatAsState(targetValue = targetProgress, label = "update progress")
+    var downloadProgress by remember { mutableStateOf(DownloadProgressState()) }
+    val progress by animateFloatAsState(targetValue = downloadProgress.fraction, label = "update progress")
 
     var downloadJob by remember { mutableStateOf<Job?>(null) }
     var installWatchdogJob by remember { mutableStateOf<Job?>(null) }
@@ -475,80 +472,79 @@ fun UpdateDialog(
     }
 
     val startUpdate: () -> Unit = {
-        updateStatus = UpdateStatus.Downloading
-        installErrorDetail = null
-        settingsFallbackHint = null
-        bytesSentTotal = 0L
-        contentLength = 0L
-        targetProgress = 0f
+        if (downloadJob?.isActive != true) {
+            updateStatus = UpdateStatus.Downloading
+            installErrorDetail = null
+            settingsFallbackHint = null
+            downloadProgress = DownloadProgressState()
 
-        downloadJob =
-            scope.launch {
-                runSuspendCatching {
-                    val release = latestRelease ?: error("未获取到可用更新信息")
-                    val apkAsset = release.findApkAsset() ?: error("未找到可用的安装包资产 (APK)")
+            downloadJob =
+                scope.launch {
+                    runSuspendCatching {
+                        val release = latestRelease ?: error("未获取到可用更新信息")
+                        val apkAsset = release.findApkAsset() ?: error("未找到可用的安装包资产 (APK)")
 
-                    val (apkFile, exportedPath) =
-                        withContext(Dispatchers.IO) {
-                            val tempFilename = apkAsset.name
-                            val tempDir = File(context.cacheDir, "ota_packages")
-                            if (!tempDir.exists()) tempDir.mkdirs()
+                        val (apkFile, exportedPath) =
+                            withContext(Dispatchers.IO) {
+                                val tempFilename = apkAsset.name
+                                val tempDir = File(context.cacheDir, "ota_packages")
+                                if (!tempDir.exists()) tempDir.mkdirs()
 
-                            tempDir.listFiles()?.forEach { oldFile ->
-                                val isStalePackage =
-                                    oldFile.name.endsWith(".apk") || oldFile.name.endsWith(".part")
-                                if (oldFile.name != tempFilename && isStalePackage) {
-                                    oldFile.delete()
+                                tempDir.listFiles()?.forEach { oldFile ->
+                                    val isStalePackage =
+                                        oldFile.name.endsWith(".apk") || oldFile.name.endsWith(".part")
+                                    if (oldFile.name != tempFilename && isStalePackage) {
+                                        oldFile.delete()
+                                    }
                                 }
-                            }
 
-                            val tempFile = File(tempDir, tempFilename)
-                            val expectedSize = apkAsset.size.toLong()
-                            val hasValidCachedApk =
-                                expectedSize > 0L &&
-                                    runCatching {
-                                        GithubApi.validateDownloadedApk(tempFile, expectedSize)
-                                    }.isSuccess
-                            if (!hasValidCachedApk) {
-                                if (tempFile.exists()) tempFile.delete()
+                                val tempFile = File(tempDir, tempFilename)
+                                val expectedSize = apkAsset.size.toLong()
+                                val progressThrottle = DownloadProgressThrottle()
+                                val hasValidCachedApk =
+                                    expectedSize > 0L &&
+                                        runCatching {
+                                            GithubApi.validateDownloadedApk(tempFile, expectedSize)
+                                        }.isSuccess
+                                if (!hasValidCachedApk) {
+                                    if (tempFile.exists()) tempFile.delete()
 
-                                GithubApi.downloadUpdate(
-                                    downloadUrl = apkAsset.browserDownloadUrl,
-                                    file = tempFile,
-                                    expectedSize = expectedSize.takeIf { it > 0L },
-                                ) { downloaded: Long, total: Long ->
-                                    bytesSentTotal = downloaded
-                                    contentLength = total
-                                    targetProgress =
-                                        if (total > 0L) {
-                                            (downloaded.toFloat() / total).coerceIn(0f, 1f)
-                                        } else {
-                                            0f
+                                    GithubApi.downloadUpdate(
+                                        downloadUrl = apkAsset.browserDownloadUrl,
+                                        file = tempFile,
+                                        expectedSize = expectedSize.takeIf { it > 0L },
+                                    ) { downloaded: Long, total: Long ->
+                                        val nextState = progressThrottle.accept(downloaded, total)
+                                        if (nextState != null) {
+                                            launch(Dispatchers.Main.immediate) {
+                                                downloadProgress = nextState
+                                            }
                                         }
+                                    }
+                                } else {
+                                    launch(Dispatchers.Main.immediate) {
+                                        downloadProgress = DownloadProgressState.from(expectedSize, expectedSize)
+                                    }
                                 }
-                            } else {
-                                bytesSentTotal = expectedSize
-                                contentLength = expectedSize
-                                targetProgress = 1f
+
+                                tempFile.setReadable(true, false)
+                                val publicPath = OtaUpdateInstaller.exportApkToPublicDownloads(context, tempFile)
+                                tempFile to publicPath
                             }
 
-                            tempFile.setReadable(true, false)
-                            val publicPath = OtaUpdateInstaller.exportApkToPublicDownloads(context, tempFile)
-                            tempFile to publicPath
+                        downloadedApkFile = apkFile
+                        exportedDownloadPath = exportedPath
+
+                        if (show) {
+                            triggerApkInstall(apkFile, false)
                         }
-
-                    downloadedApkFile = apkFile
-                    exportedDownloadPath = exportedPath
-
-                    if (show) {
-                        triggerApkInstall(apkFile, false)
+                    }.onFailure { error ->
+                        logger.error(error) { "Failed to download update" }
+                        installErrorDetail = error.message
+                        updateStatus = UpdateStatus.DownloadError
                     }
-                }.onFailure { error ->
-                    logger.error(error) { "Failed to download update" }
-                    installErrorDetail = error.message
-                    updateStatus = UpdateStatus.DownloadError
                 }
-            }
+        }
     }
 
     LaunchedEffect(show, mode) {
@@ -605,8 +601,8 @@ fun UpdateDialog(
                         updateStatus = updateStatus,
                         releaseNoteEntries = releaseNoteEntries,
                         progress = progress,
-                        bytesSentTotal = bytesSentTotal,
-                        contentLength = contentLength,
+                        bytesSentTotal = downloadProgress.downloadedBytes,
+                        contentLength = downloadProgress.totalBytes,
                         exportedDownloadPath = exportedDownloadPath,
                         installErrorDetail = installErrorDetail,
                         settingsFallbackHint = settingsFallbackHint,
@@ -1260,6 +1256,105 @@ private fun UpdateStatus.shouldAutoFocusPrimaryButton(): Boolean =
         UpdateStatus.Installing,
         -> false
     }
+
+/**
+ * OTA 下载进度的不可变 UI 快照。
+ *
+ * @property downloadedBytes 已下载字节数（非负）。
+ * @property totalBytes 已知总字节数（未知时为 0）。
+ * @property fraction 钳制在 `0f..1f` 内的进度比例。
+ */
+internal data class DownloadProgressState(
+    val downloadedBytes: Long = 0L,
+    val totalBytes: Long = 0L,
+    val fraction: Float = 0f,
+) {
+    companion object {
+        /**
+         * 根据原始已下载/总字节数构建规范化进度快照。
+         *
+         * @param downloadedBytes 已下载字节数（负值会归零）。
+         * @param totalBytes 总字节数（负值会归零；为 0 时进度比例固定为 0）。
+         * @return 规范化后的 [DownloadProgressState]。
+         */
+        fun from(
+            downloadedBytes: Long,
+            totalBytes: Long,
+        ): DownloadProgressState {
+            val safeDownloaded = downloadedBytes.coerceAtLeast(0L)
+            val safeTotal = totalBytes.coerceAtLeast(0L)
+            val fraction =
+                if (safeTotal > 0L) {
+                    (safeDownloaded.toFloat() / safeTotal).coerceIn(0f, 1f)
+                } else {
+                    0f
+                }
+            return DownloadProgressState(
+                downloadedBytes = safeDownloaded,
+                totalBytes = safeTotal,
+                fraction = fraction,
+            )
+        }
+    }
+}
+
+/**
+ * OTA 下载进度节流器。
+ *
+ * 按最小时间间隔合并高频网络分块回调，同时对首帧、总量揭晓、回退归零与完成态立即放行，
+ * 降低低配 TV 设备上的 Snapshot 重组与动画重启开销。
+ *
+ * @param minIntervalMs 中间进度回调的最小发送间隔（毫秒）。
+ * @param nowMs 单调时钟提供函数（默认使用 [SystemClock.elapsedRealtime]）。
+ */
+internal class DownloadProgressThrottle(
+    private val minIntervalMs: Long = DEFAULT_MIN_INTERVAL_MS,
+    private val nowMs: () -> Long = SystemClock::elapsedRealtime,
+) {
+    private var hasEmitted = false
+    private var lastEmitTimeMs = 0L
+    private var lastEmittedDownloaded = 0L
+    private var lastEmittedTotal = 0L
+
+    /**
+     * 评估一次原始进度回调是否应向外发送。
+     *
+     * @param downloadedBytes 当前已下载字节数。
+     * @param totalBytes 当前总字节数（未知时为 0）。
+     * @return 需要更新 UI 时返回新的 [DownloadProgressState]，否则返回 `null`。
+     */
+    fun accept(
+        downloadedBytes: Long,
+        totalBytes: Long,
+    ): DownloadProgressState? {
+        val state = DownloadProgressState.from(downloadedBytes, totalBytes)
+        val isDuplicate =
+            hasEmitted &&
+                state.downloadedBytes == lastEmittedDownloaded &&
+                state.totalBytes == lastEmittedTotal
+        if (isDuplicate) return null
+
+        val isReset = state.downloadedBytes == 0L && lastEmittedDownloaded > 0L
+        val isCompleted = state.totalBytes > 0L && state.downloadedBytes >= state.totalBytes
+        val isTotalRevealed = lastEmittedTotal == 0L && state.totalBytes > 0L
+        val isBoundaryEvent = !hasEmitted || isReset || isCompleted || isTotalRevealed
+
+        val now = nowMs()
+        if (!isBoundaryEvent && now - lastEmitTimeMs < minIntervalMs) {
+            return null
+        }
+
+        hasEmitted = true
+        lastEmitTimeMs = now
+        lastEmittedDownloaded = state.downloadedBytes
+        lastEmittedTotal = state.totalBytes
+        return state
+    }
+
+    companion object {
+        private const val DEFAULT_MIN_INTERVAL_MS = 80L
+    }
+}
 
 private fun Long.toMBString(): String =
     when {

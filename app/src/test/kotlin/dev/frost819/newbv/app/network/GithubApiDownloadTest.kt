@@ -2,6 +2,8 @@ package dev.frost819.newbv.app.network
 
 import com.google.common.truth.Truth.assertThat
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.test.runTest
 import org.junit.jupiter.api.Test
 import org.junit.jupiter.api.io.TempDir
@@ -262,6 +264,174 @@ class GithubApiDownloadTest {
                     8L to 16L,
                     16L to 16L,
                 ).inOrder()
+        }
+    }
+
+    @Test
+    fun `validateResponseContentLength rejects mismatched header length and allows null or matching length`() {
+        GithubApi.validateResponseContentLength(contentLength = null, expectedSize = 16L)
+        GithubApi.validateResponseContentLength(contentLength = -1L, expectedSize = 16L)
+        GithubApi.validateResponseContentLength(contentLength = 16L, expectedSize = 16L)
+        GithubApi.validateResponseContentLength(contentLength = 512L, expectedSize = null)
+
+        var mismatchError: IOException? = null
+        try {
+            GithubApi.validateResponseContentLength(contentLength = 512L, expectedSize = 16L)
+        } catch (error: IOException) {
+            mismatchError = error
+        }
+        assertThat(mismatchError).isNotNull()
+        assertThat(mismatchError?.message).contains("16")
+        assertThat(mismatchError?.message).contains("512")
+
+        var zeroLengthError: IOException? = null
+        try {
+            GithubApi.validateResponseContentLength(contentLength = 0L, expectedSize = 16L)
+        } catch (error: IOException) {
+            zeroLengthError = error
+        }
+        assertThat(zeroLengthError).isNotNull()
+    }
+
+    @Test
+    fun `downloadUpdateWithFallback keeps expectedSize as progress total even when mirror reports smaller total`(
+        @TempDir tempDir: File,
+    ) {
+        runTest {
+            val target = File(tempDir, "btv.apk")
+            val mirror1 = "https://gh-proxy.org/$githubApkUrl"
+            val mirror2 = "https://ghproxy.net/$githubApkUrl"
+            val apkBytes = fakeApkBytes(totalSize = 32)
+            val progressUpdates = mutableListOf<Pair<Long, Long>>()
+
+            GithubApi.downloadUpdateWithFallback(
+                downloadUrl = githubApkUrl,
+                file = target,
+                expectedSize = 32L,
+                onProgress = { downloaded, total ->
+                    progressUpdates.add(downloaded to total)
+                },
+                candidateUrls = listOf(mirror1, mirror2),
+                downloader = { url, partFile, onProgress ->
+                    if (url == mirror1) {
+                        onProgress(12L, 12L)
+                        partFile.writeText("<html>error</html>")
+                    } else {
+                        partFile.writeBytes(apkBytes)
+                        onProgress(32L, 32L)
+                    }
+                },
+            )
+
+            assertThat(progressUpdates)
+                .containsExactly(
+                    0L to 32L,
+                    12L to 32L,
+                    0L to 32L,
+                    32L to 32L,
+                ).inOrder()
+        }
+    }
+
+    @Test
+    fun `downloadUpdateWithFallback preserves server total when expectedSize is null`(
+        @TempDir tempDir: File,
+    ) {
+        runTest {
+            val target = File(tempDir, "btv.apk")
+            val apkBytes = fakeApkBytes(totalSize = 16)
+            val progressUpdates = mutableListOf<Pair<Long, Long>>()
+
+            GithubApi.downloadUpdateWithFallback(
+                downloadUrl = githubApkUrl,
+                file = target,
+                expectedSize = null,
+                onProgress = { downloaded, total ->
+                    progressUpdates.add(downloaded to total)
+                },
+                candidateUrls = listOf(githubApkUrl),
+                downloader = { _, partFile, onProgress ->
+                    onProgress(8L, 16L)
+                    partFile.writeBytes(apkBytes)
+                    onProgress(16L, 16L)
+                },
+            )
+
+            assertThat(progressUpdates)
+                .containsExactly(
+                    0L to 0L,
+                    8L to 16L,
+                    16L to 16L,
+                ).inOrder()
+        }
+    }
+
+    @Test
+    fun `downloadUpdateWithFallback stops immediately when job is cancelled and downloader throws IOException`(
+        @TempDir tempDir: File,
+    ) {
+        runTest {
+            val target = File(tempDir, "btv.apk")
+            val mirrorUrl = "https://gh-proxy.org/$githubApkUrl"
+            val attempted = mutableListOf<String>()
+            var thrown: CancellationException? = null
+
+            val job =
+                launch {
+                    try {
+                        GithubApi.downloadUpdateWithFallback(
+                            downloadUrl = githubApkUrl,
+                            file = target,
+                            candidateUrls = listOf(githubApkUrl, mirrorUrl),
+                            downloader = { url, partFile, _ ->
+                                attempted.add(url)
+                                partFile.writeText("partial")
+                                this@launch.cancel()
+                                throw IOException("Canceled")
+                            },
+                        )
+                    } catch (error: CancellationException) {
+                        thrown = error
+                    }
+                }
+            job.join()
+
+            assertThat(thrown).isNotNull()
+            assertThat(attempted).containsExactly(githubApkUrl)
+            assertThat(File(tempDir, "btv.apk.part").exists()).isFalse()
+        }
+    }
+
+    @Test
+    fun `downloadUpdateWithFallback preserves pre-existing target file when all candidates fail`(
+        @TempDir tempDir: File,
+    ) {
+        runTest {
+            val target = File(tempDir, "btv.apk")
+            val existingBytes = fakeApkBytes(totalSize = 24)
+            target.writeBytes(existingBytes)
+            val mirrorUrl = "https://gh-proxy.com/$githubApkUrl"
+
+            var thrown: IOException? = null
+            try {
+                GithubApi.downloadUpdateWithFallback(
+                    downloadUrl = githubApkUrl,
+                    file = target,
+                    expectedSize = existingBytes.size.toLong(),
+                    candidateUrls = listOf(githubApkUrl, mirrorUrl),
+                    downloader = { url, partFile, _ ->
+                        partFile.writeText("partial")
+                        throw UnknownHostException("dns failed for $url")
+                    },
+                )
+            } catch (error: IOException) {
+                thrown = error
+            }
+
+            assertThat(thrown).isNotNull()
+            assertThat(target.exists()).isTrue()
+            assertThat(target.readBytes()).isEqualTo(existingBytes)
+            assertThat(File(tempDir, "btv.apk.part").exists()).isFalse()
         }
     }
 }

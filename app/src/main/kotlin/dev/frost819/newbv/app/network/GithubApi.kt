@@ -18,9 +18,12 @@ import io.ktor.client.request.url
 import io.ktor.client.statement.bodyAsChannel
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.URLProtocol
+import io.ktor.http.contentLength
 import io.ktor.http.isSuccess
 import io.ktor.serialization.kotlinx.json.json
 import io.ktor.utils.io.jvm.javaio.copyTo
+import kotlinx.coroutines.currentCoroutineContext
+import kotlinx.coroutines.ensureActive
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.jsonObject
@@ -187,6 +190,23 @@ object GithubApi {
     }
 
     /**
+     * 在响应头阶段前置校验服务端返回的 `Content-Length` 是否与预期安装包字节数一致。
+     *
+     * 当响应未携带 `Content-Length`（例如 chunked 分块传输或透明解压后被移除）时放行，
+     * 交由下载完成后的 [validateDownloadedApk] 兜底校验。
+     */
+    internal fun validateResponseContentLength(
+        contentLength: Long?,
+        expectedSize: Long?,
+    ) {
+        if (expectedSize == null || expectedSize <= 0L) return
+        if (contentLength == null || contentLength < 0L) return
+        if (contentLength != expectedSize) {
+            throw IOException("响应大小与预期安装包不一致（期望 $expectedSize 字节，响应 $contentLength 字节）")
+        }
+    }
+
+    /**
      * 校验已下载临时文件是否为合法 APK（ZIP 魔数及可选字节数校验）。
      */
     internal fun validateDownloadedApk(
@@ -215,7 +235,9 @@ object GithubApi {
         expectedSize: Long? = null,
         onProgress: (downloaded: Long, total: Long) -> Unit = { _, _ -> },
         candidateUrls: List<String> = buildDownloadCandidateUrls(downloadUrl),
-        downloader: suspend (String, File, (Long, Long) -> Unit) -> Unit = ::downloadSingleCandidate,
+        downloader: suspend (String, File, (Long, Long) -> Unit) -> Unit = { url, targetFile, progress ->
+            downloadSingleCandidate(url, targetFile, expectedSize, progress)
+        },
     ) {
         if (candidateUrls.isEmpty()) {
             throw IOException("无可用下载地址")
@@ -224,8 +246,9 @@ object GithubApi {
             if (!parent.exists()) parent.mkdirs()
         }
 
+        val fixedTotal = expectedSize?.takeIf { it > 0L }
         val normalizedOnProgress: (Long, Long) -> Unit = { downloaded, total ->
-            val effectiveTotal = if (total > 0L) total else (expectedSize ?: 0L)
+            val effectiveTotal = fixedTotal ?: total.takeIf { it > 0L } ?: 0L
             onProgress(downloaded, effectiveTotal)
         }
 
@@ -255,6 +278,10 @@ object GithubApi {
                 return
             }
 
+            // 若协程已被外部取消（如 OkHttp 关闭底层连接抛出 IOException("Canceled")），
+            // 立即抛出 CancellationException 终止回退循环，避免误记失败告警或尝试下一镜像。
+            currentCoroutineContext().ensureActive()
+
             val error = attempt.exceptionOrNull()
             if (error != null) {
                 logger.warn(error) { "Update download attempt failed for $host" }
@@ -266,13 +293,13 @@ object GithubApi {
             lastError = error
         }
 
-        if (file.exists()) file.delete()
         throw IOException("所有下载通道均失败（${errors.joinToString("；")}）", lastError)
     }
 
     private suspend fun downloadSingleCandidate(
         url: String,
         targetFile: File,
+        expectedSize: Long?,
         onProgress: (Long, Long) -> Unit,
     ) {
         downloadClient
@@ -285,6 +312,10 @@ object GithubApi {
                 if (!response.status.isSuccess()) {
                     throw IOException("HTTP ${response.status.value} ${response.status.description}")
                 }
+                validateResponseContentLength(
+                    contentLength = response.contentLength(),
+                    expectedSize = expectedSize,
+                )
                 targetFile.outputStream().use { outputStream ->
                     response.bodyAsChannel().copyTo(outputStream)
                 }
